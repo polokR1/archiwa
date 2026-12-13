@@ -1,5 +1,5 @@
 """Reversible byte shuffling experiment on an existing, unmodified GGUF."""
-from compression import zstd
+import sys
 from collections import Counter
 import argparse
 from hashlib import sha256
@@ -7,44 +7,8 @@ import json
 from pathlib import Path
 import time
 
-# Candidate periods from the Q4_K and Q6_K record sizes in ggml-common.h.
-# No dependence on tensor alignment. Store one method byte per chunk.
-WIDTHS = (144, 210)
-SIZE = 2 * 1024**2
-
-
-def shuffle(data, width):
-    return b"".join(data[i::width] for i in range(width))
-
-
-def unshuffle(data, width):
-    raw = bytearray(len(data))
-    rows, remainder = divmod(len(data), width)
-    pos = 0
-    for i in range(width):
-        n = rows + int(i < remainder)
-        raw[i::width] = data[pos:pos+n]
-        pos += n
-    return bytes(raw)
-
-
-def pack(data):
-    options = {0: data, 1: zstd.compress(data, level=3)}
-    for width in WIDTHS:
-        options[width] = zstd.compress(shuffle(data, width), level=3)
-    choice = min(options, key=lambda mode: len(options[mode]))
-    return choice, options[choice], min(len(data), len(options[1]))
-
-
-def unpack(mode, payload):
-    if mode == 0:
-        return payload
-    raw = zstd.decompress(payload)
-    if mode == 1:
-        return raw
-    if mode not in WIDTHS:
-        raise ValueError(mode)
-    return unshuffle(raw, mode)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "memory"))
+from pqmodel import SIZE, pack, unpack
 
 
 def benchmark(model):
@@ -58,7 +22,7 @@ def benchmark(model):
             start = time.perf_counter()
             mode, payload, control_bytes = pack(data)
             middle = time.perf_counter()
-            out = unpack(mode, payload)
+            out = unpack(mode, payload, len(data))
             stop = time.perf_counter()
             encode += middle - start
             decode += stop - middle

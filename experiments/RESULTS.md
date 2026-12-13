@@ -1,6 +1,8 @@
 # Pomiary pamięci PoloqP
 
-Lokalne próby z 13 grudnia 2026 r. na Windows 11 x64. W [katalogu wyników](results/) są surowe pomiary. Wnioski dotyczą tego komputera i krótkich prób.
+Pierwsze próby z 13 grudnia 2026 r. na Windows 11 x64. W [katalogu wyników](results/) są surowe pomiary. Wnioski dotyczą tego komputera i krótkich prób.
+
+Aktualny etap obejmuje [weryfikację pełnych plików PQMODEL i rozmowy z użyciem GPU](PERFORMANCE.md). Poniżej zachowano wcześniejsze pomiary.
 
 ## Odczyt wiedzy z PQMEM
 
@@ -25,7 +27,7 @@ NVIDIA GeForce MX570 A, Vulkan1, 6 wątków CPU, modele Q4_K_M. [llama-bench b13
 | 8B | 2 | F16 | 1085,5 | 3,743 |
 | 8B | 2 | Q8_0 | 1068,3 | 3,377 |
 
-Przy 8B i KV F16 zmniejszenie liczby warstw na GPU z sześciu do dwóch obniżyło zaobserwowany szczyt o 463,8 MiB (29,9%). Generowanie w tej próbie było wolniejsze. Przy sześciu warstwach przejście z KV F16 na Q8_0 dało tylko 6,5 MiB różnicy. Okno rozmowy pozostaje przy CPU. Pomiary GPU wykonano osobnym programem bez włączania go w zainstalowanym agencie.
+Przy 8B i KV F16 zmniejszenie liczby warstw na GPU z sześciu do dwóch obniżyło zaobserwowany szczyt o 463,8 MiB (29,9%). Generowanie w tej próbie było wolniejsze. Przy sześciu warstwach przejście z KV F16 na Q8_0 dało tylko 6,5 MiB różnicy. Na tym etapie okno rozmowy używało CPU. Pomiary GPU wykonano osobnym programem bez włączania go w zainstalowanym agencie.
 
 ## Bezstratna kompresja plików GGUF
 
@@ -59,7 +61,7 @@ python .\experiments\bench_blocks.py $small .\build\blocks4.json
 python .\experiments\bench_blocks.py $large .\build\blocks8.json
 ```
 
-## Kryteria kolejnego etapu
+## Pierwotne kryteria kolejnego etapu
 
 1. Porównać wspólny zestaw pytań z pełnymi dokumentami oraz z dobranymi fragmentami. Przy tym samym modelu, długości kontekstu i liczbie warstw mierzyć trafność źródeł, liczbę tokenów wejścia, czas do pierwszego tokenu, szczyt RAM i VRAM. Powtórzyć co najmniej pięć razy dla każdej konfiguracji.
 2. Przed włączeniem prototypu GGUF dodać indeks bloków i sprawdzić losowe odczyty względem oryginału. Zmierzyć rozmiar całego pliku i czas uruchomienia. Wdrażać dopiero po bezbłędnym odtworzeniu i wykazaniu korzyści względem zwykłego GGUF.

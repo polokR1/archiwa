@@ -21,6 +21,7 @@
 *.env
 *.dat
 *.pqmem
+*.pqmodel
 *.gguf
 *.pqb
 *.sqlite3

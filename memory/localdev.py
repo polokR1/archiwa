@@ -1,11 +1,12 @@
 """Opt-in PQMEM bridge to LocalDev AI and the AI-FS experiment. All paths are host-selected."""
 import argparse
-from contextlib import closing
+from contextlib import closing, ExitStack
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+from time import perf_counter
 import zipfile
 
 from pqmem import CHUNK, Snapshot, object_name, path_key, require
@@ -74,11 +75,8 @@ def local_tools(snapshot, prefixes):
     return ReadOnlyTools(snapshot, actor="LocalDev AI", read_prefixes=prefixes, write_prefixes=[])
 
 
-def ask(snapshot, questions, runtime, model_file, *, deliver=None):
-    from localdev_agent.learning import LearningService
+def session_store(snapshot, database):
     from localdev_agent.memory import MemoryStore
-    from localdev_agent.model import LocalModel
-
     tools = local_tools(snapshot, ["knowledge", "memory"])
 
     class ArchiveSearch(MemoryStore):
@@ -90,24 +88,51 @@ def ask(snapshot, questions, runtime, model_file, *, deliver=None):
                     for item in hits["items"]]
             return self.excerpts
 
-    with tempfile.TemporaryDirectory(prefix="poloqp-pqmem-") as directory:
-        store = ArchiveSearch(Path(directory) / "session.sqlite3")
-        with closing(LocalModel(store, runtime)) as model:
-            model.configure(str(model_file.resolve(strict=True)))
-            chat = LearningService(store, model)
-            for question in questions:
-                if not question.strip():
-                    return
-                chat.chat(question)
-                last = store.recent_messages(1)[0]
-                answer = {"reply": last["content"], "sources": [s["id"] for s in store.excerpts],
-                          "context_bytes": store.last_hits["content_bytes"],
-                          "blocks_read": store.last_hits.get("blocks_read", 0),
-                          "seconds": model.last_seconds}
-                if deliver is None:
-                    print(json.dumps(answer, ensure_ascii=False, indent=2), flush=True)
-                else:
-                    deliver(answer, store.last_hits["items"])
+    return ArchiveSearch(database)
+
+
+def ask(snapshot, questions, runtime, model_file, *, deliver=None, backend="auto", ready=None):
+    from inference import ReadOnlyChat, VulkanModel, LocalModel, preferred_backend, prepare_model, UserError
+    import subprocess
+    require(backend in ("auto", "cpu", "vulkan", "vulkan10"))
+    started = perf_counter()
+    with tempfile.TemporaryDirectory(prefix="poloqp-pqmem-") as directory, ExitStack() as stack:
+        store = session_store(snapshot, Path(directory) / "session.sqlite3")
+        path, size = prepare_model(model_file, Path(directory), stack)
+        mode = preferred_backend(size) if backend == "auto" else backend
+        fallback = False
+        while True:
+            engine = VulkanModel if mode.startswith("vulkan") else LocalModel
+            model = stack.enter_context(closing(engine(store, runtime)))
+            if mode == "vulkan10":
+                model.threads = 10
+            model.configure(str(path))
+            try:
+                model.start()
+                break
+            except (OSError, UserError, subprocess.SubprocessError, zipfile.BadZipFile):
+                if mode == "cpu" or backend != "auto":
+                    raise
+                model.close()
+                mode, fallback = "cpu", True
+        status = {"backend": mode, "gpu_layers": getattr(model, "offloaded", 0),
+                  "startup_seconds": round(perf_counter()-started, 2), "fallback": fallback}
+        if ready:
+            ready(status)
+        chat = ReadOnlyChat(store, model)
+        for question in questions:
+            if not question.strip():
+                return
+            chat.chat(question)
+            last = store.recent_messages(1)[0]
+            answer = {"reply": last["content"], "sources": [s["id"] for s in store.excerpts],
+                      "context_bytes": store.last_hits["content_bytes"],
+                      "blocks_read": store.last_hits.get("blocks_read", 0),
+                      **status, "seconds": model.last_seconds}
+            if deliver is None:
+                print(json.dumps(answer, ensure_ascii=False, indent=2), flush=True)
+            else:
+                deliver(answer, store.last_hits["items"])
 
 
 def interactive():
@@ -125,6 +150,7 @@ def main():
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--question", action="append")
     parser.add_argument("--model", type=Path)
+    parser.add_argument("--backend", choices=["auto", "cpu", "vulkan", "vulkan10"], default="auto")
     parser.add_argument("--runtime", type=Path)
     parser.add_argument("--export-volume", type=Path)
     parser.add_argument("--path", action="append")
@@ -145,7 +171,7 @@ def main():
         snapshot.index()
         print(f"PoloqP • Dokumenty {len(snapshot.files)} • Bloki {snapshot.unique} • SHA-256 manifestu {snapshot.manifest_hash}",
               flush=True)
-        ask(snapshot, args.question or interactive(), runtime, model)
+        ask(snapshot, args.question or interactive(), runtime, model, backend=args.backend)
 
 
 if __name__ == "__main__":

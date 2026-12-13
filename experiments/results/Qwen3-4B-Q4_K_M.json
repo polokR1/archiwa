@@ -1,0 +1,19 @@
+{
+  "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+  "source_bytes": 2497280256,
+  "archive_bytes": 2362796416,
+  "blocks": 1191,
+  "methods": {
+    "1": 30,
+    "210": 343,
+    "144": 818
+  },
+  "savings_pct": 5.3852,
+  "pack_and_verify_s": 46.024,
+  "read_requests": 67,
+  "bytes_per_read": 4096,
+  "blocks_loaded": 67,
+  "mean_read_ms": 10.224,
+  "restore_seconds": 14.834,
+  "restored_sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+}

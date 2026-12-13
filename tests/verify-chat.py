@@ -9,10 +9,12 @@ import chat
 chat.configure()
 root = chat.tk.Tk()
 app = chat.Chat(root)
-if "--8b" in sys.argv:
-    assert chat.LARGE.is_file(), "Missing 8B model"
-    app.model.current(1)
-print(app.model.get(), flush=True)
+size = 8 if "--8b" in sys.argv else 4
+name = f"Qwen3 {size}B" + (" · archiwum" if "--packed" in sys.argv else "")
+app.model.current([label for label, _ in app.models].index(name))
+if "--cpu" in sys.argv:
+    app.backend.current(1)
+print(app.model.get(), app.backend.get(), flush=True)
 app.example.invoke()
 started = time.monotonic()
 sent = False
@@ -31,6 +33,10 @@ try:
                 reply = text.split("Fragmenty przekazane modelowi")[0]
                 print(text, app.status.cget("text"), flush=True)
                 assert "BURSZTYN-7249" in reply and "knowledge/Przyklad.md" in text
+                if "--expect-gpu" in sys.argv:
+                    assert "Vulkan · GPU " in text, text
+                if "--cpu" in sys.argv:
+                    assert "CPU   •   Start" in text, text
                 size = (chat.ROOT / "memory" / "Przyklad.md").stat().st_size
                 assert f"{size} B" in app.status.cget("text") and "bloki  1 " in app.status.cget("text")
                 print("GUI + LocalDev AI + PQMEM: PASS", flush=True)

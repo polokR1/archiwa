@@ -3,6 +3,7 @@ param(
     [string]$Question,
     [string]$Project = (Join-Path $PSScriptRoot '..\..\..\local AI\LocalDev-AI-PoloqP'),
     [string]$Model,
+    [ValidateSet('auto', 'cpu', 'vulkan', 'vulkan10')][string]$Backend = 'auto',
     [string]$ManifestSHA256
 )
 $ErrorActionPreference = 'Stop'
@@ -18,6 +19,7 @@ if (!$Archive) {
 $Project = (Resolve-Path -LiteralPath $Project).Path
 $arguments = @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'localdev.py'), (Resolve-Path -LiteralPath $Archive).Path, '--project', $Project)
 if ($Question) { $arguments += @('--question', $Question) }
+$arguments += @('--backend', $Backend)
 if ($Model) { $arguments += @('--model', $Model) }
 if ($ManifestSHA256) { $arguments += @('--manifest-sha256', $ManifestSHA256) }
 $saved = $env:PYTHONPATH

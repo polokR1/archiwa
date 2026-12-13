@@ -4,7 +4,15 @@
 
 W katalogu Archiwów uruchom `Pamiec-LocalDev-AI.cmd`. Wybierz **Wypróbuj przykład** i **Zapytaj**. Porównaj kod `BURSZTYN-7249` z pokazanym fragmentem `knowledge/Przyklad.md`. Do własnych dokumentów użyj **Otwórz pamięć…**. Paczkę utworzysz w Archiwach na karcie **Nowe archiwum** w formacie **PQMEM (AI)**.
 
-Rozmowa korzysta z osobnej sesji usług LocalDev AI. Domyślnie pracuje na CPU z Qwen3 4B. Wybór 8B pojawia się po umieszczeniu zweryfikowanego [modelu 8B](../experiments/RESULTS.md) w `build/gpu`. Przy zmianie paczki albo modelu zaczyna się nowa rozmowa. Podczas generowania zamknięcie okna czeka na zakończenie odpowiedzi.
+Rozmowa korzysta z osobnej sesji usług LocalDev AI. Domyślnie wybiera pierwszy dostępny model i profil **Auto · wydajność**. Wybór 8B pojawia się po umieszczeniu zweryfikowanego [modelu 8B](../experiments/RESULTS.md) w `build/gpu`. Przy zmianie paczki, profilu albo modelu zaczyna się nowa rozmowa. Podczas generowania zamknięcie okna czeka na zakończenie odpowiedzi.
+
+### Profil wydajności
+
+Auto porównuje lokalne pomiary tego samego modelu. Uwzględnia czas uruchomienia i pięciu poprawnych odpowiedzi. Suma zużytej pamięci karty nie wpływa na punktację. Dla każdej konfiguracji z kilkoma poprawnymi seriami liczy się mediana czasu całej serii. Bez lokalnych wyników lub bez właściwego pakietu Vulkan zostaje CPU. Jeśli automatyczne uruchomienie GPU się nie uda, w oknie pojawia się informacja o przejściu na CPU. Profil wymuszony ręcznie zgłasza błąd.
+
+W trybie Vulkan silnik dobiera liczbę warstw do dostępnej pamięci pierwszej wykrytej karty NVIDIA. Ustawienie 6 lub 10 oznacza liczbę wątków CPU współpracujących z GPU. Tryb zachowuje kontekst 8192 tokenów. Rozpoczyna ładowanie modelu po otwarciu paczki, dzięki czemu można wpisać pytanie w trakcie startu. Po pierwszym użyciu model pozostaje załadowany do końca sesji.
+
+Wybierz pozycję bez dopisku „archiwum”, aby użyć przygotowanego GGUF od razu. Wariant **archiwum** wymaga dodatkowego czasu i wolnego miejsca w katalogu tymczasowym na odtworzenie i sprawdzenie modelu. Do pracy z dokumentami wybierasz paczkę `.pqmem` w obu wariantach. [Instrukcja archiwum modeli i wyniki](../experiments/PERFORMANCE.md) zawierają komendy pomiarów i opis plików `.pqmodel`.
 
 ### Wymagania lokalne
 
@@ -15,9 +23,11 @@ Rozmowa korzysta z osobnej sesji usług LocalDev AI. Domyślnie pracuje na CPU z
 Poniższe polecenia uruchom z katalogu repozytorium. Pierwsze potrzebuje jedynie Pythona i paczki. Drugie wysyła pytanie do lokalnego modelu. Bez `-Question` można zadawać kolejne pytania. Pusty wiersz kończy sesję.
 
 ```powershell
-python -B -X utf8 .\memory\pqmem.py .\dist\1.3.0\Przyklad.pqmem --query Latarnia --bytes 3072
-.\memory\LocalDev-PQMEM.ps1 -Archive .\dist\1.3.0\Przyklad.pqmem -Question 'Latarnia — podaj wyłącznie kod kontrolny.'
+python -B -X utf8 .\memory\pqmem.py .\dist\1.3.1\Przyklad.pqmem --query Latarnia --bytes 3072
+.\memory\LocalDev-PQMEM.ps1 -Archive .\dist\1.3.1\Przyklad.pqmem -Question 'Latarnia — podaj wyłącznie kod kontrolny.'
 ```
+
+Parametr `-Backend` przyjmuje `auto`, `cpu`, `vulkan` lub `vulkan10`. W trybie ręcznym `vulkan` używa sześciu wątków. `-Model` przyjmuje ścieżkę do zaufanego pliku GGUF albo paczki PQMODEL ze znanym modelem. W trybie tylko do odczytu agent zwraca odpowiedź oraz źródła. Nie planuje operacji zapisu ani nauki.
 
 ## Zawartość paczki i ograniczenia
 

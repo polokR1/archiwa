@@ -1,6 +1,5 @@
 """Local desktop companion for the existing PoloqP development installation."""
-from contextlib import closing, ExitStack
-from hashlib import file_digest
+from contextlib import closing
 from pathlib import Path
 from queue import Empty, Queue
 import sys
@@ -17,21 +16,18 @@ PROJECT = ROOT.parents[1] / "local AI" / "LocalDev-AI-PoloqP"
 EXAMPLE = ROOT / "dist" / (ROOT / "version.txt").read_text(encoding="utf-8").strip() / "Przyklad.pqmem"
 MODEL = PROJECT / "work" / "ai-fs-qwen3-runtime" / "volume" / "model-r1.image.gguf"
 LARGE = ROOT / "build" / "gpu" / "Qwen3-8B-Q4_K_M.gguf"
-LARGE_HASH = "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+PACKED = ROOT / "build" / "models"
+BACKENDS = ("auto", "cpu", "vulkan", "vulkan10")
 RUNTIME = PROJECT.parent / "Program" / "model-runtime"
 
 
-def session(path, questions, results, model):
+def session(path, questions, results, model, backend):
     try:
-        with closing(Snapshot(path)) as snap, ExitStack() as stack:
+        with closing(Snapshot(path)) as snap:
             snap.index()
-            if model == LARGE:
-                from localdev_agent.aifs import read_locked, local_file
-                stream = stack.enter_context(read_locked(local_file(model)))
-                if file_digest(stream, "sha256").hexdigest() != LARGE_HASH:
-                    raise ValueError("Model Qwen3 8B różni się od zweryfikowanego pliku.")
             results.put(("opened", (len(snap.files), snap.unique)))
-            ask(snap, iter(questions.get, None), RUNTIME, model,
+            ask(snap, iter(questions.get, None), RUNTIME, model, backend=backend,
+                ready=lambda status: results.put(("ready", status)),
                 deliver=lambda answer, excerpts: results.put(("answer", (answer, excerpts))))
     except Exception as error:
         results.put(("error", str(error)[:350]))
@@ -47,7 +43,7 @@ class Chat:
         self.closing = False
         window.title("PoloqP  •  LocalDev AI")
         window.geometry("860x650")
-        window.minsize(660, 480)
+        window.minsize(800, 480)
         window.configure(bg="#f4f7fb")
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.columnconfigure(0, weight=1)
@@ -56,12 +52,21 @@ class Chat:
         header.grid(row=0, column=0, sticky="ew")
         tk.Label(header, text="PoloqP   /   Pamięć LocalDev AI", bg="#143044", fg="white",
                  font=("Segoe UI Semibold", 17)).pack(side="left")
-        self.model = ttk.Combobox(header, state="readonly", width=18,
-                                  values=["Qwen3 4B · CPU"] + (["Qwen3 8B · CPU"] if LARGE.is_file() else []))
+        models = [("Qwen3 4B", MODEL), ("Qwen3 8B", LARGE)]
+        models.extend((f"Qwen3 {size}B · archiwum", PACKED / f"Qwen3-{size}B-Q4_K_M.pqmodel")
+                      for size in (4, 8))
+        self.models = [(name, path) for name, path in models if path.is_file()] or models[:1]
+        self.backend = ttk.Combobox(header, state="readonly", width=19,
+                                    values=["Auto · wydajność", "CPU", "Vulkan · 6 wątków", "Vulkan · 10 wątków"])
+        self.backend.current(0)
+        self.backend.pack(side="right")
+        self.backend.bind("<<ComboboxSelected>>", self.switch_model)
+        self.model = ttk.Combobox(header, state="readonly", width=22, values=[name for name, _ in self.models])
         self.model.current(0)
-        self.model.pack(side="right")
+        self.model.pack(side="right", padx=8)
         self.model.bind("<<ComboboxSelected>>", self.switch_model)
         self.path = None
+        self.selected = (0, 0)
         bar = tk.Frame(window, bg="#f4f7fb")
         bar.grid(row=1, column=0, padx=22, pady=16, sticky="ew")
         self.pick = ttk.Button(bar, text="Otwórz pamięć…", command=self.choose)
@@ -87,12 +92,14 @@ class Chat:
         self.input.bind("<Return>", lambda _: self.submit())
         self.write("Zadaj pytanie o swoje dokumenty", "title")
         self.write("W Archiwach wybierz Nowe archiwum → PQMEM (AI). Dodaj pliki TXT lub MD w UTF-8 i zapisz paczkę.")
+        self.write("Auto wybiera najszybszy zmierzony profil dla pięciu pytań. Wariant „archiwum” odtwarza GGUF w katalogu tymczasowym i wymaga dodatkowego miejsca na dysku.", "source")
         self.write("Paczka jest jawna. Rozmowa odbywa się na tym komputerze. Po zmianie paczki lub zamknięciu okna sesja jest usuwana.", "source")
         self.controls(False, True)
         window.after(100, self.poll)
 
     def controls(self, ready, pick):
         self.model.configure(state="readonly" if pick else "disabled")
+        self.backend.configure(state="readonly" if pick else "disabled")
         for widget in (self.input, self.send):
             widget.configure(state="normal" if ready else "disabled")
         for widget in (self.pick, self.example):
@@ -105,11 +112,12 @@ class Chat:
         self.log.configure(state="disabled")
 
     def switch_model(self, event):
-        if self.path:
-            if messagebox.askyesno("PoloqP", "Zmiana modelu rozpocznie nową rozmowę. Kontynuować?"):
+        if self.path and self.selected != (self.model.current(), self.backend.current()):
+            if messagebox.askyesno("PoloqP", "Zmiana modelu lub profilu rozpocznie nową rozmowę. Kontynuować?"):
                 self.open(self.path)
             else:
-                self.model.current(1 - self.model.current())
+                self.model.current(self.selected[0])
+                self.backend.current(self.selected[1])
 
     def choose(self):
         path = filedialog.askopenfilename(filetypes=[("Pamięć PoloqP", "*.pqmem")])
@@ -134,8 +142,9 @@ class Chat:
         self.file.configure(text=path.name[:44])
         self.status.configure(text="Sprawdzam bloki i przygotowuję indeks…")
         self.questions = Queue()
-        model = LARGE if self.model.current() == 1 else MODEL
-        self.worker = threading.Thread(target=session, args=(path, self.questions, self.results, model))
+        self.selected = (self.model.current(), self.backend.current())
+        model = self.models[self.selected[0]][1]
+        self.worker = threading.Thread(target=session, args=(path, self.questions, self.results, model, BACKENDS[self.selected[1]]))
         self.worker.start()
 
     def submit(self):
@@ -185,9 +194,16 @@ class Chat:
                 elif event == "opened":
                     self.write(f"Dokumenty w paczce  {value[0]}     •     Unikatowe bloki  {value[1]}", "title")
                     self.write("Indeks jest gotowy. Pod odpowiedzią zobaczysz fragmenty wysłane do modelu.", "source")
-                    self.status.configure(text="Sesja lokalna. Zamknięcie okna lub zmiana paczki usuwa rozmowę.")
+                    self.status.configure(text="Uruchamiam model lokalnie. Pytanie możesz wpisać już teraz.")
                     self.controls(True, True)
                     self.input.focus_set()
+                elif event == "ready":
+                    profile = "CPU" if not value["gpu_layers"] else f'Vulkan · GPU {value["gpu_layers"]} warstw'
+                    if value["fallback"]:
+                        profile = "Vulkan niedostępny · uruchomiono CPU"
+                    self.write(f'{profile}   •   Start modelu {value["startup_seconds"]} s', "source")
+                    if not self.input.instate(["disabled"]):
+                        self.status.configure(text="Model gotowy. Sesja lokalna.")
                 elif event == "answer":
                     answer, excerpts = value
                     self.write("LocalDev AI", "title")

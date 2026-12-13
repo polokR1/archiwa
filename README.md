@@ -1,6 +1,6 @@
-# Archiwa PoloqP 1.3.0
+# Archiwa PoloqP 1.3.1
 
-Wersja testowa dla Windows x64. Uruchom `dist/1.3.0/Archiwa.exe` bez instalacji lub skorzystaj z instalatora dla bieżącego użytkownika. Aplikacja działa offline. Przetestowano ją na Windows 11. Minimalna wersja w konfiguracji pakietów to kompilacja 19041. Windows 10 wymaga jeszcze osobnego testu.
+Wersja testowa dla Windows x64. Uruchom `dist/1.3.1/Archiwa.exe` bez instalacji lub skorzystaj z instalatora dla bieżącego użytkownika. Aplikacja działa offline. Przetestowano ją na Windows 11. Minimalna wersja w konfiguracji pakietów to kompilacja 19041. Windows 10 wymaga jeszcze osobnego testu.
 
 Aplikacja zawiera własną warstwę obsługi archiwów oraz zapis pamięci PQMEM. Silnik korzysta ze statycznie dołączonych bibliotek libarchive, zlib, liblzma, bzip2 i Zstandard. Działa bez `archiveint.dll` i zewnętrznych programów do kompresji. Wersje i sumy kontrolne źródeł są w [skrypcie budowania](tools/build_codecs.py). Licencje można przeczytać w oknie **Informacje**.
 
@@ -10,7 +10,7 @@ Aplikacja zawiera własną warstwę obsługi archiwów oraz zapis pamięci PQMEM
 2. W środowisku roboczym z LocalDev AI uruchom [Pamiec-LocalDev-AI.cmd](Pamiec-LocalDev-AI.cmd). Wybierz **Otwórz pamięć…** lub **Wypróbuj przykład** i kliknij **Zapytaj**.
 3. Porównaj odpowiedź z fragmentami widocznymi pod nią. Dla przykładowego pytania właściwy kod to `BURSZTYN-7249`.
 
-Okno rozmowy jest osobnym narzędziem w repozytorium. Instalatory Archiwów zawierają samą aplikację. W [instrukcji PQMEM](memory/README.md) znajdziesz wymagania, limity, sposób weryfikacji bez modelu oraz opis współpracy z AI-FS. [Pomiary](experiments/RESULTS.md) pokazują osobno wpływ ustawień modelu na VRAM i kompresję plików na dysku.
+Okno rozmowy jest osobnym narzędziem w repozytorium. Instalatory Archiwów zawierają samą aplikację. W [instrukcji PQMEM](memory/README.md) znajdziesz wymagania, limity, sposób weryfikacji bez modelu oraz opis współpracy z AI-FS. W [raporcie wydajności](experiments/PERFORMANCE.md) opisano automatyczny dobór CPU lub Vulkan, wyniki rozmów oraz archiwizację GGUF w nowym formacie PQMODEL. Dostępne są również [pierwsze pomiary VRAM](experiments/RESULTS.md).
 
 ## Obsługa archiwów
 
@@ -31,13 +31,14 @@ Na Windows x64 potrzebujesz PowerShell 7, Visual Studio z narzędziami C++, CMak
 ```powershell
 .\build.ps1 -Smoke -Package -MsvcVersion '14.44.35207' -WindowsSdkVersion '10.0.26100.0'
 python -B -X utf8 .\tests\test_engine.py
-python -B -X utf8 .\tests\verify-packages.py .\dist\1.3.0
-python -B -X utf8 .\tests\verify-windows.py .\dist\1.3.0
+python -B -X utf8 .\tests\test_pqmodel.py
+python -B -X utf8 .\tests\verify-packages.py .\dist\1.3.1
+python -B -X utf8 .\tests\verify-windows.py .\dist\1.3.1
 ```
 
 Numer wersji pochodzi z `version.txt`. Domyślne wyjście to `dist/<wersja>`. Parametr `-OutputDirectory` ustawia inną lokalizację. Podstawowe `.\build.ps1` buduje aplikację i instalator EXE. Parametr `-Smoke` dodaje przykład PQMEM oraz programy do testowania silnika i instalacji w katalogu tymczasowym. Parametr `-Package` buduje również MSI i demonstracyjny MSIX. Opcje `-SupportEmail` i `-SupportUrl` określają adres kontaktowy i stronę HTTPS.
 
-Dla MSI można użyć `msiexec /i Archiwa-1.3.0-x64.msi /qn /norestart`. Przed przejściem z instalacji EXE na MSI odinstaluj wydanie EXE. Plik ustawień EXE znajduje się w `%LOCALAPPDATA%\ArchiwaPreferences.dat`.
+Dla MSI można użyć `msiexec /i Archiwa-1.3.1-x64.msi /qn /norestart`. Przed przejściem z instalacji EXE na MSI odinstaluj wydanie EXE. Plik ustawień EXE znajduje się w `%LOCALAPPDATA%\ArchiwaPreferences.dat`.
 
 ### Pełna kontrola
 
