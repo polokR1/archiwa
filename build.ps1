@@ -8,11 +8,47 @@ param(
     [string]$SupportEmail,
     [string]$SupportUrl,
     [string]$OutputDirectory,
+    [ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$CodeSigningThumbprint,
+    [uri]$TimestampUrl,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$MsvcVersion,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$')][string]$WindowsSdkVersion
 )
 
 $ErrorActionPreference = 'Stop'
+if ([bool]$CodeSigningThumbprint -ne [bool]$TimestampUrl) {
+    throw 'Signing requires both CodeSigningThumbprint and TimestampUrl.'
+}
+if ($CodeSigningThumbprint) {
+    if (!$TimestampUrl.IsAbsoluteUri -or $TimestampUrl.Scheme -notin 'http','https' -or
+        $TimestampUrl.UserInfo -or $TimestampUrl.Query -or $TimestampUrl.Fragment) {
+        throw 'Use an absolute RFC 3161 HTTP(S) timestamp server URL without credentials.'
+    }
+    $signingStore = $null
+    foreach ($store in 'CurrentUser','LocalMachine') {
+        $cert = Get-Item -LiteralPath "Cert:\$store\My\$CodeSigningThumbprint" -ErrorAction SilentlyContinue
+        if ($cert -and $cert.HasPrivateKey -and
+            $cert.EnhancedKeyUsageList.ObjectId -contains '1.3.6.1.5.5.7.3.3' -and
+            $cert.NotBefore -le (Get-Date) -and $cert.NotAfter -gt (Get-Date) -and
+            $cert.Subject -ne $cert.Issuer -and $cert.Verify()) {
+            $signingStore = $store
+            break
+        }
+    }
+    if (!$signingStore) { throw 'No matching trusted Code Signing certificate with a private key.' }
+}
+
+function Set-ArchiwaSignature([string]$Path) {
+    $tool = Join-Path $sdkBin 'signtool.exe'
+    $storeOptions = @('/s','My')
+    if ($signingStore -eq 'LocalMachine') { $storeOptions += '/sm' }
+    & $tool sign @storeOptions /sha1 $CodeSigningThumbprint /fd SHA256 /tr $TimestampUrl.AbsoluteUri /td SHA256 $Path
+    if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed for $Path." }
+    & $tool verify /pa /all /tw $Path
+    if ($LASTEXITCODE -ne 0) { throw "SignTool verification failed for $Path." }
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $CodeSigningThumbprint -or
+        !$sig.TimeStamperCertificate) { throw "Signature or timestamp mismatch for $Path." }
+}
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -51,7 +87,10 @@ $release = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'version.txt') -Ra
 if ($release -notmatch '^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$') {
     throw 'version.txt must contain a version in major.minor.patch format.'
 }
-if (!$OutputDirectory) { $projectRoot = Join-Path $projectRoot $release }
+if (!$OutputDirectory) {
+    if ($CodeSigningThumbprint) { $projectRoot = Join-Path $projectRoot 'authenticode' }
+    $projectRoot = Join-Path $projectRoot $release
+}
 $versionParts = $release.Split('.') | ForEach-Object { [int]$_ }
 if ($versionParts[0] -gt 255 -or $versionParts[1] -gt 255 -or $versionParts[2] -gt 65535) {
     throw 'The version is outside the Windows Installer range.'
@@ -100,11 +139,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not build Archiwa resources.' }
     & $compilerPath @common "/I$($codecs.include)" "/Fe$appBinary" ..\src\app.c ..\src\engine.c ..\src\streams.c ..\src\wim.c ..\src\pqmem.c ..\src\profiles.c ..\src\win.c app.res @archiveLibs @libraries @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'Archiwa.exe build failed.' }
+    # Sign before embedding. All installer payloads must contain these exact bytes.
+    if ($CodeSigningThumbprint) { Set-ArchiwaSignature $appBinary }
     '101 RCDATA "Archiwa.exe"' | Set-Content -LiteralPath 'payload.rc' -Encoding ascii
     & $resources /nologo /fo payload.res payload.rc
     if ($LASTEXITCODE -ne 0) { throw 'Could not embed Archiwa.exe in the installer.' }
     & $compilerPath @common "/Fe$setupBinary" ..\src\setup.c ..\src\win.c app.res payload.res @libraries @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'Archiwa-Setup-x64.exe build failed.' }
+    if ($CodeSigningThumbprint) { Set-ArchiwaSignature $setupBinary }
     if ($Smoke) {
         & $compilerPath @common '/I..\src' /Foengine_test.obj "/Fe$build\verify-engine.exe" ..\tests\engine.c engine.obj streams.obj wim.obj pqmem.obj win.obj @archiveLibs @libraries /link /STACK:8388608
         if ($LASTEXITCODE -ne 0) { throw 'Engine test build failed.' }
@@ -126,6 +168,7 @@ if ($Package) {
     $msi = Join-Path $build "Archiwa-$release-x64.msi"
     & python (Join-Path $PSScriptRoot 'packaging\package-msi.py') $appBinary $msi $release
     if ($LASTEXITCODE -ne 0) { throw 'MSI packaging failed.' }
+    if ($CodeSigningThumbprint) { Set-ArchiwaSignature $msi }
     $storeLabel = if ($StoreIdentityName) { 'Store' } else { 'Store-Preview' }
     $msix = Join-Path $build "Archiwa-$release-$storeLabel-x64.msix"
     $storeOptions = @{

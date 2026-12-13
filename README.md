@@ -1,6 +1,6 @@
 # Archiwa PoloqP 1.4.0
 
-Wersja testowa dla Windows x64. Uruchom `dist/1.4.0/Archiwa.exe` bez instalacji lub skorzystaj z instalatora dla bieżącego użytkownika. Aplikacja działa offline. Przetestowano ją na Windows 11. Minimalna wersja w konfiguracji pakietów to kompilacja 19041. Windows 10 wymaga jeszcze osobnego testu.
+Wersja testowa dla Windows x64. W [GitHub Releases](https://github.com/polokR1/archiwa/releases) wybierz `Archiwa-Setup-x64.exe` do instalacji dla bieżącego użytkownika albo `Archiwa.exe` do uruchomienia bez instalacji. Wersja beta 1.4.0 nie ma podpisu Windows Authenticode. Przed uruchomieniem możesz [sprawdzić pochodzenie pliku](#weryfikacja-pobranego-pliku). Aplikacja działa offline. Przetestowano ją na Windows 11. Minimalna wersja w konfiguracji pakietów to kompilacja 19041. Windows 10 wymaga jeszcze osobnego testu.
 
 Aplikacja zawiera własną warstwę obsługi archiwów oraz zapis pamięci PQMEM. Silnik korzysta ze statycznie dołączonych bibliotek libarchive, zlib, liblzma, bzip2, Zstandard i LZ4. Działa bez `archiveint.dll` i zewnętrznych programów do kompresji. Opcjonalny odczyt WIM korzysta z systemowej biblioteki `wimgapi.dll`. Wersje i sumy kontrolne źródeł są w [skrypcie budowania](tools/build_codecs.py). Licencje można przeczytać w oknie **Informacje**.
 
@@ -49,7 +49,31 @@ Dla MSI można użyć `msiexec /i Archiwa-1.4.0-x64.msi /qn /norestart`. Przed p
 
 Z czystego repozytorium z zapisanymi zmianami uruchom `.\ci\verify.ps1`. Ten sam skrypt jest przewidziany dla workflow `Windows build and verification`. Buduje aplikację, sprawdza wersje, architekturę x64 i zawartość EXE, MSI i MSIX, przeprowadza test cyklu instalacji w katalogu tymczasowym, testy archiwów i interfejsu. Test z zewnętrznym AI-FS wymaga osobnego uruchomienia z `--ai-fs`. Testy modeli są lokalne i opcjonalne.
 
-Po sukcesie skrypt zapisuje `SHA256SUMS.txt` i `build-provenance.json` obok plików wynikowych oraz logi w `build/evidence`. Kompilacje mogą różnić się znacznikami czasu i identyfikatorem pakietu MSI. Pliki są niepodpisane. Procedura nie publikuje wydania.
+Po sukcesie skrypt zapisuje `SHA256SUMS.txt` i `build-provenance.json` obok plików wynikowych oraz logi w `build/evidence`. Kompilacje mogą różnić się znacznikami czasu i identyfikatorem pakietu MSI. Procedura nie publikuje wydania.
+
+### Weryfikacja pobranego pliku
+
+Po testach gałęzi `main` osobne zadanie GitHub Actions podpisuje [potwierdzenie pochodzenia plików](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations). Pozwala to sprawdzić, czy pobrany plik pochodzi z kompilacji danego repozytorium i procesu. W folderze z pobranym instalatorem wykonaj polecenia w PowerShell. Do drugiego polecenia potrzebujesz GitHub CLI.
+
+```powershell
+Get-FileHash .\Archiwa-Setup-x64.exe -Algorithm SHA256
+gh attestation verify .\Archiwa-Setup-x64.exe --repo polokR1/archiwa --signer-workflow polokR1/archiwa/.github/workflows/windows.yml --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+Porównaj skrót z odpowiednim wierszem `SHA256SUMS.txt`. Weryfikacja powinna potwierdzić pochodzenie pliku z tego repozytorium. Dla konkretnego wydania dodaj parametr `--source-digest` z pełnym identyfikatorem commitu z opisu wydania. Podpis potwierdzenia pochodzenia nie nadaje plikom EXE ani MSI zaufanego wydawcy Windows. [Windows SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) może wyświetlić ostrzeżenie.
+
+### Podpis Windows dla kolejnych wydań
+
+Wydawca potrzebuje zaufanego certyfikatu Code Signing z kluczem prywatnym dostępnym w magazynie osobistym użytkownika lub komputera. Skonfiguruj odcisk certyfikatu oraz adres serwera RFC 3161 podany przez dostawcę. Nie umieszczaj kluczy ani haseł w repozytorium.
+
+```powershell
+Get-ChildItem Cert:\CurrentUser\My, Cert:\LocalMachine\My -CodeSigningCert | Select-Object Subject, Thumbprint, NotAfter, HasPrivateKey
+$thumbprint = Read-Host 'Odcisk certyfikatu Code Signing'
+$timestamp = Read-Host 'Adres serwera znacznika czasu RFC 3161'
+.\ci\verify.ps1 -CodeSigningThumbprint $thumbprint -TimestampUrl $timestamp
+```
+
+[SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool) podpisuje aplikację przed osadzeniem w instalatorach, następnie podpisuje instalator EXE i MSI. Skrypt wymaga weryfikacji podpisów, odcisku i znaczników czasu. Wyniki trafiają do `dist/authenticode/<wersja>`. MSIX Store-Preview pozostaje niepodpisany. Zwykła kompilacja bez obu parametrów nadal tworzy niepodpisane pliki w `dist/<wersja>`.
 
 ## Microsoft Store
 

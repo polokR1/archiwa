@@ -1,6 +1,9 @@
 param(
     [string]$MsvcVersion = '14.44.35207',
-    [string]$WindowsSdkVersion = '10.0.26100.0'
+    [string]$WindowsSdkVersion = '10.0.26100.0',
+    [string]$OutputDirectory,
+    [ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$CodeSigningThumbprint,
+    [uri]$TimestampUrl
 )
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
@@ -8,12 +11,22 @@ try {
     $evidence = New-Item -ItemType Directory -Force -Path 'build/evidence'
     $version = (Get-Content -LiteralPath 'version.txt' -Raw).Trim()
     $output = "./dist/$version"
+    $signOptions = @{}
+    $signing = 'unsigned'
+    if ([bool]$CodeSigningThumbprint -ne [bool]$TimestampUrl) {
+        throw 'Signing requires both CodeSigningThumbprint and TimestampUrl.'
+    }
+    if ($CodeSigningThumbprint) {
+        $output = "./dist/authenticode/$version"
+        $signOptions = @{ CodeSigningThumbprint = $CodeSigningThumbprint; TimestampUrl = $TimestampUrl }
+    }
+    if ($OutputDirectory) { $output = $OutputDirectory }
     $commit = (& git rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the source commit.' }
     if (& git status --porcelain --untracked-files=normal) {
         throw 'Commit source changes before producing CI provenance.'
     }
-    & ./build.ps1 -Smoke -Package -OutputDirectory $output -MsvcVersion $MsvcVersion -WindowsSdkVersion $WindowsSdkVersion *>&1 |
+    & ./build.ps1 -Smoke -Package -OutputDirectory $output -MsvcVersion $MsvcVersion -WindowsSdkVersion $WindowsSdkVersion @signOptions *>&1 |
         Tee-Object -FilePath "$evidence/build.log"
     foreach ($name in 'Archiwa.exe', 'Archiwa-Setup-x64.exe') {
         if ((Get-Item -LiteralPath "$output/$name").VersionInfo.FileVersion -ne $version) {
@@ -31,6 +44,25 @@ try {
     & python ./tests/verify-windows.py $output *>&1 | Tee-Object -FilePath "$evidence/windows-tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Windows application regression tests failed.' }
     $runtimeStatus = 'passed'
+    $signedTargets = @('Archiwa.exe', 'Archiwa-Setup-x64.exe', "Archiwa-$version-x64.msi")
+    $command = "./build.ps1 -Smoke -Package -OutputDirectory $output -MsvcVersion $MsvcVersion -WindowsSdkVersion $WindowsSdkVersion"
+    foreach ($name in $signedTargets) {
+        $sig = Get-AuthenticodeSignature -LiteralPath "$output/$name"
+        if ($CodeSigningThumbprint) {
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $CodeSigningThumbprint -or
+                !$sig.TimeStamperCertificate) { throw "Signature or timestamp mismatch for $name." }
+        } elseif ($sig.Status -ne 'NotSigned') { throw "Unexpected signature status for $name ($($sig.Status))." }
+    }
+    if ($CodeSigningThumbprint) {
+        $signing = [ordered]@{
+            type = 'Authenticode'
+            timestamp = 'RFC 3161'
+            verifiedFiles = $signedTargets
+            certificateThumbprint = $CodeSigningThumbprint
+            storePreview = 'unsigned'
+        }
+        $command += " -CodeSigningThumbprint $CodeSigningThumbprint -TimestampUrl '$($TimestampUrl.AbsoluteUri)'"
+    }
     $artifacts = @('Przyklad.pqmem', 'Archiwa.exe', 'Archiwa-Setup-x64.exe', "Archiwa-$version-x64.msi", "Archiwa-$version-Store-Preview-x64.msix")
     $hashes = @($artifacts | ForEach-Object {
         $item = Get-Item -LiteralPath "$output/$_"
@@ -42,7 +74,7 @@ try {
         sourceRef = $env:GITHUB_REF
         sourceTreeClean = $true
         version = $version
-        buildCommand = "./build.ps1 -Smoke -Package -OutputDirectory $output -MsvcVersion $MsvcVersion -WindowsSdkVersion $WindowsSdkVersion"
+        buildCommand = $command
         toolchain = Get-Content -LiteralPath 'build/build-environment.json' -Raw | ConvertFrom-Json
         python = (& python --version | Out-String).Trim()
         powershell = $PSVersionTable.PSVersion.ToString()
@@ -53,7 +85,7 @@ try {
         runAttempt = $env:GITHUB_RUN_ATTEMPT
         packageVerification = 'passed: x64, versions, real EXE/MSI/MSIX payloads and installer lifecycle'
         windowsApplicationTests = $runtimeStatus
-        signing = 'unsigned'
+        signing = $signing
         byteForByteReproducibility = 'not established: PE timestamps and MSI package UUIDs may vary'
         artifacts = $hashes
     }
