@@ -1,0 +1,17 @@
+{
+  "source_sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+  "roundtrip_sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+  "block_bytes": 2097152,
+  "source_bytes": 5027783488,
+  "baseline_bytes": 4931297869,
+  "adaptive_bytes": 4815297317,
+  "method_counts": {
+    "1": 68,
+    "210": 624,
+    "144": 1706
+  },
+  "encode_seconds": 57.213,
+  "decode_seconds": 22.359,
+  "savings_pct": 4.2262,
+  "baseline_savings_pct": 1.919
+}

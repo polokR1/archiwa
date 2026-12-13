@@ -26,14 +26,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: '3.12.10'
-      - name: Build, verify packages and test supported runtime
-        run: ./ci/verify.ps1 -RequireRuntime
+          python-version: '3.14'
+      - name: Build, verify packages and test built-in engine
+        run: ./ci/verify.ps1
       - name: Upload verified binaries and provenance
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Archiwa-windows-x64-${{ github.sha }}
-          path: dist/*
+          path: dist/*/*
           if-no-files-found: error
           retention-days: 14
       - name: Upload verification logs

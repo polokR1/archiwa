@@ -133,7 +133,7 @@ def package(database, exe, payload, version):
     table = database.table
     table("Property", "`Property` CHAR(72) NOT NULL, `Value` LONGCHAR NOT NULL", "`Property`",
           "Property Value", (
-              ("ProductName", "Archiwa"), ("Manufacturer", "PoloQP"),
+              ("ProductName", "Archiwa"), ("Manufacturer", "PoloqP"),
               ("ProductCode", product), ("UpgradeCode", UPGRADE_CODE),
               ("ProductVersion", version), ("ProductLanguage", "1033"),
               ("SecureCustomProperties", "ARCHIWA_OLDER;ARCHIWA_NEWER;INSTALLFOLDER"),
@@ -196,7 +196,7 @@ def package(database, exe, payload, version):
           ))
     table("LaunchCondition", "`Condition` CHAR(255) NOT NULL, `Description` CHAR(255) NOT NULL LOCALIZABLE",
           "`Condition`", "Condition Description", (
-              ("Installed OR (VersionNT64 AND WindowsBuild >= 26100)", "Archiwa requires Windows 11 24H2 or later (x64)."),
+              ("Installed OR (VersionNT64 AND WindowsBuild >= 19041)", "Archiwa requires Windows 10 2004 or later (x64)."),
               ("NOT ARCHIWA_NEWER", "A newer version of Archiwa is installed."),
           ))
     sequence = (
@@ -217,7 +217,7 @@ def package(database, exe, payload, version):
     summary = HANDLE()
     check(open_summary(database.handle, None, 15, c.byref(summary)), "Opening package summary")
     try:
-        fields = {1:1252, 2:"Installation Database", 3:"Archiwa " + version, 4:"PoloQP",
+        fields = {1:1252, 2:"Installation Database", 3:"Archiwa " + version, 4:"PoloqP",
                   7:"x64;1033", 9:guid(uuid.uuid4()), 14:405, 15:10, 19:2}
         for key, value in fields.items():
             if isinstance(value, int):

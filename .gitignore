@@ -20,4 +20,8 @@
 *.key
 *.env
 *.dat
+*.pqmem
+*.gguf
+*.pqb
+*.sqlite3
 __pycache__/

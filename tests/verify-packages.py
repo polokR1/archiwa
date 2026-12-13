@@ -105,10 +105,13 @@ def main():
     expected = (release / "Archiwa.exe").read_bytes()
     for name in ("Archiwa.exe", "Archiwa-Setup-x64.exe"):
         data = (release / name).read_bytes()
+        for forbidden in ("archiveint.dll", "archive.dll", "libarchive.dll", "zlib1.dll", "zstd.dll", "lzma.dll"):
+            for encoding in ("ascii", "utf-16le"):
+                require(forbidden.encode(encoding) not in data.lower(), f"{name} still references {forbidden}")
         offset = struct.unpack_from("<I", data, 0x3C)[0]
         require(data[offset:offset + 4] == b"PE\0\0", f"{name}: invalid PE signature")
         require(struct.unpack_from("<H", data, offset + 4)[0] == 0x8664, f"{name}: expected x64")
-    print("APPLICATION AND SETUP X64 PE HEADERS: PASS", flush=True)
+    print("APPLICATION AND SETUP X64 PE HEADERS AND CODEC DLL REFERENCE CHECK: PASS", flush=True)
     verify_setup(release / "Archiwa-Setup-x64.exe", expected)
     with tempfile.TemporaryDirectory(prefix="package-check-", dir=project / "build") as temporary:
         folder = Path(temporary)

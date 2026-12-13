@@ -35,7 +35,7 @@ typedef struct {
         profileExcludeLabel, profileDestLabel, profilePatternLabel;
     Handle queueTab, queueAdd, queueRemove, queueRun, queueOpen, queueFolder, queueList;
     int mode, previousMode, kind, focusIndex;
-    bool enabled, busy, profileReady, queueHere;
+    bool busy, profileReady, queueHere;
     volatile LONG canceled;
     unsigned lastProgress;
     int lastPercent;
@@ -58,11 +58,11 @@ typedef struct {
     Preferences prefs;
 } App;
 static App app;
-static const W *formats[]={L"ZIP",L"7z",L"TAR.GZ"};
+static const W *formats[]={L"ZIP",L"7z",L"TAR.GZ",L"PQMEM (AI)"};
 static const unsigned levels[]={1,6,9};
 static const int start_modes[]={MODE_READ,MODE_CREATE,MODE_PROFILES,MODE_QUEUE};
 #define T(pl,en) (app.prefs.polish ? L##pl : L##en)
-#define ARCHIVE_FILTER L"*.zip;*.rar;*.7z;*.tar;*.gz;*.tgz;*.bz2;*.xz;*.zst;*.cab;*.iso;*.001"
+#define ARCHIVE_FILTER L"*.zip;*.rar;*.7z;*.tar;*.gz;*.tgz;*.bz2;*.xz;*.zst;*.cab;*.iso;*.001;*.pqmem"
 
 static void profile_choices(int);
 static void profile_field_reset(void);
@@ -85,7 +85,11 @@ static void count_status(void) {
     W text[96], n[24];
     number(n,app.mode==MODE_CREATE ? app.count : app.entriesData.count);
     copy(text,ARRAY(text),app.mode==MODE_CREATE ? T("Źródła: ","Sources: ") : T("Elementy: ","Items: "));
-    append(text,ARRAY(text),n); status(text);
+    append(text,ARRAY(text),n);
+    if(app.mode==MODE_CREATE && SendMessageW(app.format,CB_GET,0,0)==PQMEM)
+        append(text,ARRAY(text),T("   •   TXT i MD w UTF-8   •   Paczka bez szyfrowania",
+                                  "   •   UTF-8 TXT and MD   •   Unencrypted package"));
+    status(text);
 }
 static int index_of(Handle item,int max,int fallback) {
     int value=(int)SendMessageW(item,CB_GET,0,0);
@@ -205,7 +209,7 @@ static void translate(void) {
     caption(app.queueOpen,T("Otwórz podgląd","Open preview"));
     caption(app.queueFolder,T("Otwórz folder wyników","Open output folder"));
     const W *quality[]={T("Szybka","Fast"),T("Standardowa","Normal"),T("Maksymalna","Maximum")};
-    combo(app.format,formats,3,index_of(app.format,3,app.prefs.format));
+    combo(app.format,formats,ARRAY(formats),index_of(app.format,ARRAY(formats),app.prefs.format));
     combo(app.level,quality,3,index_of(app.level,3,app.prefs.level));
     settings_form(&app.prefs);
     set_columns(false);
@@ -255,6 +259,8 @@ static void show_details(int view) {
             "Przeciągnij archiwum do okna lub użyj przycisku Otwórz archiwum. Zaznacz pliki do wypakowania albo wybierz Rozpakuj, aby wypakować całość do osobnego folderu.\r\n\r\n"
             "Tworzenie archiwum\r\n"
             "Na karcie Nowe archiwum dodaj pliki lub foldery. Wybierz ZIP, 7z lub TAR.GZ i poziom kompresji. Dla ZIP możesz ustawić hasło.\r\n\r\n"
+            "Pamięć AI (PQMEM)\r\n"
+            "Dodaj pojedyncze pliki TXT lub MD w UTF-8. Wybierz PQMEM (AI). Paczka jest jawna. Zawiera manifest i bloki dla LocalDev AI. Rozpakowanie pokazuje te składniki.\r\n\r\n"
             "Profile ZIP i kolejka\r\n"
             "Zapisz reguły pakowania w Profilach ZIP i sprawdź podgląd przed utworzeniem paczki. Przeciągnij kilka archiwów, aby dodać je do kolejki. Dla pliku wymagającego hasła wybierz Otwórz podgląd i rozpakuj go osobno.\r\n\r\n"
             "Ustawienia\r\n"
@@ -263,15 +269,23 @@ static void show_details(int view) {
             "Drop an archive into the window or choose Open archive. Select the files to extract or choose Extract to unpack the entire archive to a separate folder.\r\n\r\n"
             "Create an archive\r\n"
             "Add files or folders on the New archive tab. Choose ZIP, 7z or TAR.GZ and a compression level. ZIP supports a password.\r\n\r\n"
+            "AI memory (PQMEM)\r\n"
+            "Add individual UTF-8 TXT or MD files and select PQMEM (AI). The package is unencrypted. Extraction shows the manifest and blocks for LocalDev AI.\r\n\r\n"
             "ZIP profiles and the extraction queue\r\n"
             "Save packing rules in ZIP profiles and review the file list before creating the archive. Drop several archives to queue them for extraction. When an archive needs a password, use Open preview and extract it separately.\r\n\r\n"
             "Settings\r\n"
             "Choose your language, startup view and default extraction folder. Select Save settings to apply the changes."));
     } else if(about) {
-        swprintf_s(body,ARRAY(body),T("Archiwa %ls (x64)\r\nPoloQP\r\n\r\nProgram do otwierania i tworzenia archiwów na Windows 11. Pakowanie, rozpakowywanie i profile ZIP działają offline.",
-            "Archiwa %ls (x64)\r\nPoloQP\r\n\r\nArchive manager for Windows 11. Creating and extracting archives and using ZIP profiles work offline."),
+        swprintf_s(body,ARRAY(body),T("Archiwa %ls (x64)\r\nPoloqP\r\n\r\nWbudowany silnik libarchive działa offline. Program obsługuje ZIP, 7z, TAR.GZ i odczyt RAR.\r\n\r\nBiblioteki i licencje\r\n\r\n",
+            "Archiwa %ls (x64)\r\nPoloqP\r\n\r\nBuilt-in offline libarchive engine for ZIP, 7z, TAR.GZ and RAR reading.\r\n\r\nLibraries and licenses\r\n\r\n"),
             ARCHIWA_VERSION_WIDE);
-        caption(app.detailText,body);
+        HRSRC resource=FindResourceW(instance,MAKEINTRESOURCEW(102),RT_RCDATA);
+        const W *notices=resource ? LockResource(LoadResource(instance,resource)) : NULL;
+        size_t cap=ARRAY(body)+(resource ? SizeofResource(instance,resource)/sizeof(W) : 0);
+        W *full=notices ? memory(cap*sizeof(W)) : NULL;
+        if(full && copy(full,cap,body) && append(full,cap,notices)) caption(app.detailText,full);
+        else caption(app.detailText,body);
+        release(full);
     } else {
         copy(body,ARRAY(body),T(
             "Opisując problem, podaj wykonywaną czynność i komunikat programu. Przycisk poniżej kopiuje wersję aplikacji i język interfejsu.",
@@ -422,7 +436,10 @@ static void input_add(const W *path) {
 static void pick_sources(void) {
     W *out=memory(32768*sizeof(W));
     if(!out) return;
-    if(pick_file(out,32768,T("Wszystkie pliki\0*.*\0","All files\0*.*\0"),0x1000|0x200,false,0,0)) {
+    const W *filter=index_of(app.format,ARRAY(formats),0)==PQMEM ?
+        T("Dokumenty UTF-8\0*.txt;*.md\0","UTF-8 documents\0*.txt;*.md\0") :
+        T("Wszystkie pliki\0*.*\0","All files\0*.*\0");
+    if(pick_file(out,32768,filter,0x1000|0x200,false,0,0)) {
         const W *p=out+length(out)+1;
         if(!*p) input_add(out);
         else for(;*p;p+=length(p)+1) {
@@ -558,8 +575,8 @@ static void show_preview(void) {
 
 static const W *error_message(Error code) {
     switch(code) {
-    case UNAVAILABLE: return T("Ten Windows nie udostępnia zgodnego silnika archiwów. Użyj aktualnego Windows 11.",
-        "This Windows version lacks a compatible archive engine. Use an up-to-date Windows 11.");
+    case MEMORY_INPUT: return T("PQMEM wymaga od 1 do 256 niepustych plików TXT lub MD w UTF-8. Limit to 2 MiB na plik i 64 MiB łącznie.",
+        "PQMEM requires 1–256 nonempty UTF-8 TXT or MD files, up to 2 MiB per file and 64 MiB total.");
     case PASSWORD_ERROR: return T("Archiwum wymaga poprawnego hasła.","The archive requires the correct password.");
     case UNSUPPORTED_ENCRYPTION: return T("Silnik nie obsługuje szyfrowania tego archiwum.","The archive engine does not support this archive’s encryption.");
     case UNSAFE_NAME: return T("Archiwum zawiera niedozwoloną nazwę lub dowiązanie.","The archive contains an invalid path or a link.");
@@ -775,7 +792,8 @@ static void busy(bool active) {
         app.profilePack,app.profileList,app.queueTab,app.queueAdd,app.queueRemove,app.queueRun,app.queueOpen,
         app.queueFolder,app.queueList};
     for(unsigned i=0;i<ARRAY(actions);i++) EnableWindow(actions[i],!active);
-    EnableWindow(app.password,!active && index_of(app.format,3,0)==ZIP);
+    EnableWindow(app.password,!active && index_of(app.format,ARRAY(formats),0)==ZIP);
+    EnableWindow(app.addDir,!active && index_of(app.format,ARRAY(formats),0)!=PQMEM);
     EnableWindow(app.profileDelete,!active && index_of(app.profilePick,(int)app.profiles.count+1,0)>0);
     EnableWindow(app.profilePack,!active && app.profileReady);
     ShowWindow(app.cancel,active ? SHOW : 0); EnableWindow(app.cancel,TRUE);
@@ -786,11 +804,6 @@ static void busy(bool active) {
     layout();
 }
 static void start_work(int type) {
-    if(!app.enabled) {
-        release(app.selected); app.selected=0;
-        memset(app.passwordText,0,sizeof(app.passwordText));
-        app.operation=(Operation){.code=UNAVAILABLE}; show_error(); return;
-    }
     app.kind=type; InterlockedExchange(&app.canceled,0); app.lastProgress=0; app.lastPercent=-2;
     app.operation=(Operation){.cancel=&app.canceled,.progress=progress_callback,.fileProgress=file_progress};
     busy(true); status(T("Operacja w toku…","Working…"));
@@ -798,7 +811,7 @@ static void start_work(int type) {
     if(thread) CloseHandle(thread);
     else {
         busy(false); release(app.selected); app.selected=0;
-        memset(app.passwordText,0,sizeof(app.passwordText));
+        SecureZeroMemory(app.passwordText,sizeof(app.passwordText));
         app.operation.code=IO_ERROR; show_error();
     }
 }
@@ -809,7 +822,7 @@ static void finish_work(void) {
         if(ask_password()) { start_work(app.kind); return; }
         code=CANCELED;
     }
-    memset(app.passwordText,0,sizeof(app.passwordText));
+    SecureZeroMemory(app.passwordText,sizeof(app.passwordText));
     release(app.selected); app.selected=0;
     if(app.kind==QUEUE_RUN && (code==SUCCESS || code==CANCELED)) {
         queue_summary();
@@ -839,6 +852,11 @@ static void finish_work(void) {
     case CHECK: status(T("Sprawdzono dane archiwum. Brak zgłoszonych błędów.","Archive data checked. No errors reported.")); break;
     case CREATE:
         caption(app.password,L""); status(T("Zapisano archiwum.","Archive saved."));
+        if(app.workFormat==PQMEM) {
+            MessageBoxW(app.window,T("Zapisano pamięć AI. Otwórz paczkę w narzędziu „Pamięć LocalDev AI”. W Archiwach zobaczysz jej bloki i manifest.",
+                "AI memory saved. Open it in the LocalDev AI memory tool. Archiwa displays the blocks and manifest."),L"PoloqP",OK_INFO);
+            return;
+        }
         if(MessageBoxW(app.window,T("Archiwum zapisane. Otworzyć jego zawartość?","Archive saved. Open its contents?"),
            L"Archiwa",YESNO|OK_INFO)==YES) { mode(MODE_READ); start_work(OPEN); }
         break;
@@ -912,9 +930,14 @@ static void run_queue(void) {
 }
 static void create_archive(void) {
     if(!app.count) { status(T("Dodaj co najmniej jeden plik lub folder.","Add at least one file or folder.")); return; }
-    const W *filters[]={L"ZIP (*.zip)\0*.zip\0",L"7z (*.7z)\0*.7z\0",L"TAR.GZ (*.tar.gz)\0*.tar.gz\0"};
-    const W *extensions[]={L"zip",L"7z",L"tar.gz"};
-    int format=index_of(app.format,3,0);
+    const W *filters[]={L"ZIP (*.zip)\0*.zip\0",L"7z (*.7z)\0*.7z\0",L"TAR.GZ (*.tar.gz)\0*.tar.gz\0",L"PQMEM (*.pqmem)\0*.pqmem\0"};
+    const W *extensions[]={L"zip",L"7z",L"tar.gz",L"pqmem"};
+    int format=index_of(app.format,ARRAY(formats),0);
+    if(format!=ZIP && GetWindowTextLengthW(app.password)) {
+        MessageBoxW(app.window,T("Ten format nie szyfruje danych. Wybierz ZIP albo usuń hasło w polu ZIP.",
+            "This format is not encrypted. Select ZIP or clear the ZIP password."),L"Archiwa",OK_ERROR);
+        return;
+    }
     W path[PATH_CAP]=L"";
     if(!pick_file(path,ARRAY(path),filters[format],0x8000,true,0,0)) return;
     const W *extension=extensions[format];
@@ -948,6 +971,7 @@ static void save_settings(void) {
     SendMessageW(app.format,CB_SELECT,app.prefs.format,0);
     SendMessageW(app.level,CB_SELECT,app.prefs.level,0);
     EnableWindow(app.password,app.prefs.format==ZIP);
+    EnableWindow(app.addDir,TRUE);
 }
 static bool copy_support_details(void) {
     W details[160];
@@ -1013,7 +1037,15 @@ static void action(unsigned id,unsigned notification,LPARAM data) {
         }
         count_status(); break;
     case CREATE: create_archive(); break;
-    case FORMAT: EnableWindow(app.password,index_of(app.format,3,0)==ZIP); break;
+    case FORMAT: {
+        int format=index_of(app.format,ARRAY(formats),0);
+        EnableWindow(app.password,format==ZIP);
+        EnableWindow(app.addDir,format!=PQMEM);
+        if(format==PQMEM) status(T("Pamięć AI bez szyfrowania. Wybierz pliki TXT lub MD w UTF-8 do 2 MiB.",
+            "Unencrypted AI memory. Select UTF-8 TXT or MD files up to 2 MiB each."));
+        else count_status();
+        break;
+    }
     case PICK_DEST:
         if(browse_folder(path,T("Wybierz domyślny folder rozpakowywania.","Choose the default extraction folder."))) caption(app.dest,path);
         break;
@@ -1240,7 +1272,6 @@ int WINAPI wWinMain(HINSTANCE module,HINSTANCE previous,PWSTR command,int show) 
     (void)module; (void)previous; (void)command; (void)show;
     ui_start(); preferences_load();
     bool loaded=profiles_load(&app.profiles);
-    app.enabled=engine_init();
     WindowClass cls={sizeof(cls),0,main_proc,0,0,instance,LoadIconW(instance,MAKEINTRESOURCEW(1)),
         LoadCursorW(0,(const W *)32512),background,0,L"ArchiwaMain",0};
     RegisterClassExW(&cls);
@@ -1258,10 +1289,9 @@ int WINAPI wWinMain(HINSTANCE module,HINSTANCE previous,PWSTR command,int show) 
     DragAcceptFiles(app.window,1);
     ShowWindow(app.window,SHOW); UpdateWindow(app.window);
     int count=0; W **args=CommandLineToArgvW(GetCommandLineW(),&count);
-    if(app.enabled && args) startup_arguments(count,args);
+    if(args) startup_arguments(count,args);
     if(args) LocalFree(args);
-    if(!app.enabled) { app.operation=(Operation){.code=UNAVAILABLE}; show_error(); }
-    else if(!loaded && !app.busy) status(T("Nie udało się odczytać zapisanych profili.","Could not load the saved profiles."));
+    if(!loaded && !app.busy) status(T("Nie udało się odczytać zapisanych profili.","Could not load the saved profiles."));
     int result=loop(app.window);
     entries_free(&app.entriesData);
     entries_free(&app.incoming);

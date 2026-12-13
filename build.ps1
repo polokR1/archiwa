@@ -35,7 +35,8 @@ $sdkLib = Join-Path $kits "Lib\$($sdk.Name)"
 $env:INCLUDE = (@((Join-Path $toolchain.FullName 'include')) +
     @('ucrt','um','shared','winrt' | ForEach-Object { Join-Path $sdk.FullName $_ })) -join ';'
 $env:LIB = @((Join-Path $toolchain.FullName 'lib\x64'),(Join-Path $sdkLib 'ucrt\x64'),(Join-Path $sdkLib 'um\x64')) -join ';'
-$env:PATH = "$msvcBin;$sdkBin;$env:PATH"
+$cmakeTools = Join-Path $installation 'Common7\IDE\CommonExtensions\Microsoft\CMake'
+$env:PATH = "$msvcBin;$sdkBin;$cmakeTools\CMake\bin;$cmakeTools\Ninja;$env:PATH"
 
 $compilerPath = Join-Path $msvcBin 'cl.exe'
 $resources = Join-Path $sdkBin 'rc.exe'
@@ -43,13 +44,14 @@ $build = Join-Path $PSScriptRoot 'build'
 $projectRoot = if ($OutputDirectory) {
     $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 } else {
-    Split-Path -Parent $PSScriptRoot
+    Join-Path $PSScriptRoot 'dist'
 }
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 $release = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'version.txt') -Raw).Trim()
 if ($release -notmatch '^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$') {
     throw 'version.txt must contain a version in major.minor.patch format.'
 }
+if (!$OutputDirectory) { $projectRoot = Join-Path $projectRoot $release }
 $versionParts = $release.Split('.') | ForEach-Object { [int]$_ }
 if ($versionParts[0] -gt 255 -or $versionParts[1] -gt 255 -or $versionParts[2] -gt 65535) {
     throw 'The version is outside the Windows Installer range.'
@@ -90,9 +92,13 @@ $savedCompilerFlags = [Environment]::GetEnvironmentVariable('CL', 'Process')
 Push-Location $build
 try {
     [Environment]::SetEnvironmentVariable('CL', $null, 'Process')
+    & python ..\tools\build_codecs.py
+    if ($LASTEXITCODE -ne 0) { throw 'Static codec build failed. See build/codecs.log.' }
+    $codecs = Get-Content -LiteralPath 'codecs.json' -Raw | ConvertFrom-Json
+    $archiveLibs = @($codecs.libraries) + @('bcrypt.lib', 'crypt32.lib', 'xmllite.lib', 'shlwapi.lib')
     & $resources /nologo /i $build /fo app.res ..\src\app.rc
     if ($LASTEXITCODE -ne 0) { throw 'Could not build Archiwa resources.' }
-    & $compilerPath @common "/Fe$appBinary" ..\src\app.c ..\src\engine.c ..\src\profiles.c ..\src\win.c app.res @libraries @linkFlags
+    & $compilerPath @common "/I$($codecs.include)" "/Fe$appBinary" ..\src\app.c ..\src\engine.c ..\src\pqmem.c ..\src\profiles.c ..\src\win.c app.res @archiveLibs @libraries @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'Archiwa.exe build failed.' }
     '101 RCDATA "Archiwa.exe"' | Set-Content -LiteralPath 'payload.rc' -Encoding ascii
     & $resources /nologo /fo payload.res payload.rc
@@ -100,6 +106,13 @@ try {
     & $compilerPath @common "/Fe$setupBinary" ..\src\setup.c ..\src\win.c app.res payload.res @libraries @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'Archiwa-Setup-x64.exe build failed.' }
     if ($Smoke) {
+        & $compilerPath @common '/I..\src' /Foengine_test.obj "/Fe$build\verify-engine.exe" ..\tests\engine.c engine.obj pqmem.obj win.obj @archiveLibs @libraries /link /STACK:8388608
+        if ($LASTEXITCODE -ne 0) { throw 'Engine test build failed.' }
+        $example = Join-Path $build ([Guid]::NewGuid().ToString('N') + '.pqmem')
+        & "$build\verify-engine.exe" pack $example pqmem "$PSScriptRoot\memory\Przyklad.md" "$PSScriptRoot\memory\Instrukcja.md" "$PSScriptRoot\memory\Pamiec.md"
+        if ($LASTEXITCODE -ne 0) { throw 'Could not build the PQMEM sample.' }
+        Move-Item -LiteralPath $example -Destination (Join-Path $build 'Przyklad.pqmem') -Force
+        $releaseFiles += Join-Path $build 'Przyklad.pqmem'
         & $compilerPath @common '/DARCHIWA_SMOKE' "/Fe$build\Archiwa-Setup-Smoke.exe" ..\src\setup.c ..\src\win.c app.res payload.res @libraries @linkFlags
         if ($LASTEXITCODE -ne 0) { throw 'Installer smoke build failed.' }
     }
@@ -135,6 +148,7 @@ foreach ($releaseFile in $releaseFiles) {
     Write-Host $destination
 }
 $environment = [ordered]@{
+    dependencies = $codecs.sources
     msvcVersion = $toolchain.Name
     compilerVersion = (Get-Item -LiteralPath $compilerPath).VersionInfo.FileVersion
     windowsSdkVersion = $sdk.Name

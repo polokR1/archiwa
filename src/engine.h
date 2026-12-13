@@ -2,11 +2,11 @@
 #define ENGINE_H
 #include "win.h"
 
-typedef enum { ZIP, SEVEN_Z, TAR_GZ } Format;
+typedef enum { ZIP, SEVEN_Z, TAR_GZ, PQMEM } Format;
 typedef enum {
-    SUCCESS, UNAVAILABLE, ARCHIVE_ERROR, IO_ERROR, NO_MEMORY, PASSWORD_ERROR,
+    SUCCESS, ARCHIVE_ERROR, IO_ERROR, NO_MEMORY, PASSWORD_ERROR,
     UNSUPPORTED_ENCRYPTION, UNSAFE_NAME, EXISTS, CANCELED, DUPLICATE_INPUT, SOURCE_LINK,
-    NO_MATCHES, SOURCE_CHANGED
+    NO_MATCHES, SOURCE_CHANGED, MEMORY_INPUT
 } Error;
 typedef struct { W *name; uint64_t size, stamp; bool folder, encrypted; } Entry;
 typedef struct { Entry *items; unsigned count, capacity; } Entries;
@@ -19,8 +19,9 @@ typedef struct {
     void *progressData;
 } Operation;
 
-bool engine_init(void);
 void entries_free(Entries *);
+struct archive;
+bool pqmem_write(struct archive *,const W *const *,unsigned,unsigned,Operation *);
 bool read_archive(const W *,const W *,Entries *,Operation *);
 bool unpack_archive(const W *,const W *,const W *,const Entries *,const bool *,Operation *);
 bool test_archive(const W *,const W *,Operation *);

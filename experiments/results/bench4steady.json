@@ -1,0 +1,74 @@
+[
+  {
+    "model": "Qwen3-4B-Q4_K_M",
+    "gpu": "NVIDIA GeForce MX570 A",
+    "layers": 0,
+    "cache": "f16",
+    "depth": 512,
+    "threads": 6,
+    "tokens": 32,
+    "baseline_mib": 113.8,
+    "peak_device_mib": 113.8,
+    "delta_mib": 0.0,
+    "tokens_s": 10.394,
+    "samples": [
+      10.4309,
+      10.357
+    ],
+    "commit": "ade310008"
+  },
+  {
+    "model": "Qwen3-4B-Q4_K_M",
+    "gpu": "NVIDIA GeForce MX570 A",
+    "layers": 10,
+    "cache": "f16",
+    "depth": 512,
+    "threads": 6,
+    "tokens": 32,
+    "baseline_mib": 113.8,
+    "peak_device_mib": 1316.2,
+    "delta_mib": 1202.4,
+    "tokens_s": 8.177,
+    "samples": [
+      8.75782,
+      7.59633
+    ],
+    "commit": "ade310008"
+  },
+  {
+    "model": "Qwen3-4B-Q4_K_M",
+    "gpu": "NVIDIA GeForce MX570 A",
+    "layers": 10,
+    "cache": "q8_0",
+    "depth": 512,
+    "threads": 6,
+    "tokens": 32,
+    "baseline_mib": 113.8,
+    "peak_device_mib": 1304.3,
+    "delta_mib": 1190.5,
+    "tokens_s": 7.125,
+    "samples": [
+      7.8759,
+      6.37459
+    ],
+    "commit": "ade310008"
+  },
+  {
+    "model": "Qwen3-4B-Q4_K_M",
+    "gpu": "NVIDIA GeForce MX570 A",
+    "layers": 0,
+    "cache": "q8_0",
+    "depth": 512,
+    "threads": 6,
+    "tokens": 32,
+    "baseline_mib": 113.8,
+    "peak_device_mib": 113.8,
+    "delta_mib": 0.0,
+    "tokens_s": 10.045,
+    "samples": [
+      9.69263,
+      10.3969
+    ],
+    "commit": "ade310008"
+  }
+]

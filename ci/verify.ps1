@@ -1,44 +1,35 @@
 param(
     [string]$MsvcVersion = '14.44.35207',
-    [string]$WindowsSdkVersion = '10.0.26100.0',
-    [switch]$RequireRuntime
+    [string]$WindowsSdkVersion = '10.0.26100.0'
 )
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $evidence = New-Item -ItemType Directory -Force -Path 'build/evidence'
     $version = (Get-Content -LiteralPath 'version.txt' -Raw).Trim()
+    $output = "./dist/$version"
     $commit = (& git rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the source commit.' }
     if (& git status --porcelain --untracked-files=normal) {
         throw 'Commit source changes before producing CI provenance.'
     }
-    # The project has no external C, NuGet or Python dependencies to restore.
-    & ./build.ps1 -Smoke -Package -OutputDirectory ./dist -MsvcVersion $MsvcVersion -WindowsSdkVersion $WindowsSdkVersion *>&1 |
+    & ./build.ps1 -Smoke -Package -OutputDirectory $output -MsvcVersion $MsvcVersion -WindowsSdkVersion $WindowsSdkVersion *>&1 |
         Tee-Object -FilePath "$evidence/build.log"
     foreach ($name in 'Archiwa.exe', 'Archiwa-Setup-x64.exe') {
-        if ((Get-Item -LiteralPath "dist/$name").VersionInfo.FileVersion -ne $version) {
+        if ((Get-Item -LiteralPath "$output/$name").VersionInfo.FileVersion -ne $version) {
             throw "$name does not contain version $version."
         }
     }
-    & python ./tests/verify-packages.py ./dist *>&1 | Tee-Object -FilePath "$evidence/packages.log"
+    & python ./tests/verify-packages.py $output *>&1 | Tee-Object -FilePath "$evidence/packages.log"
     if ($LASTEXITCODE -ne 0) { throw 'Package verification failed.' }
-    & python ./tests/probe-runtime.py *>&1 | Tee-Object -FilePath "$evidence/runtime-probe.log"
-    $runtimeExit = $LASTEXITCODE
+    & python -B -X utf8 ./tests/test_engine.py *>&1 | Tee-Object -FilePath "$evidence/engine.log"
+    if ($LASTEXITCODE -ne 0) { throw 'Engine or PQMEM verification failed.' }
+    & python ./tests/verify-windows.py $output *>&1 | Tee-Object -FilePath "$evidence/windows-tests.log"
+    if ($LASTEXITCODE -ne 0) { throw 'Windows application regression tests failed.' }
     $runtimeStatus = 'passed'
-    if ($runtimeExit -eq 0) {
-        & python ./tests/verify-windows.py ./dist *>&1 | Tee-Object -FilePath "$evidence/windows-tests.log"
-        if ($LASTEXITCODE -ne 0) { throw 'Windows application regression tests failed.' }
-    } elseif ($runtimeExit -eq 3 -and !$RequireRuntime) {
-        $runtimeStatus = 'skipped: system archive API unavailable; Windows 11 validation required'
-        $runtimeStatus | Set-Content -LiteralPath "$evidence/windows-tests.log"
-        Write-Warning $runtimeStatus
-    } else {
-        throw "Archive runtime probe failed ($runtimeExit)."
-    }
-    $artifacts = @('Archiwa.exe', 'Archiwa-Setup-x64.exe', "Archiwa-$version-x64.msi", "Archiwa-$version-Store-Preview-x64.msix")
+    $artifacts = @('Przyklad.pqmem', 'Archiwa.exe', 'Archiwa-Setup-x64.exe', "Archiwa-$version-x64.msi", "Archiwa-$version-Store-Preview-x64.msix")
     $hashes = @($artifacts | ForEach-Object {
-        $item = Get-Item -LiteralPath "dist/$_"
+        $item = Get-Item -LiteralPath "$output/$_"
         [ordered]@{ name = $_; bytes = $item.Length; sha256 = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     })
     $provenance = [ordered]@{
@@ -47,7 +38,7 @@ try {
         sourceRef = $env:GITHUB_REF
         sourceTreeClean = $true
         version = $version
-        buildCommand = "./build.ps1 -Smoke -Package -OutputDirectory ./dist -MsvcVersion $MsvcVersion -WindowsSdkVersion $WindowsSdkVersion"
+        buildCommand = "./build.ps1 -Smoke -Package -OutputDirectory $output -MsvcVersion $MsvcVersion -WindowsSdkVersion $WindowsSdkVersion"
         toolchain = Get-Content -LiteralPath 'build/build-environment.json' -Raw | ConvertFrom-Json
         python = (& python --version | Out-String).Trim()
         powershell = $PSVersionTable.PSVersion.ToString()
@@ -62,8 +53,8 @@ try {
         byteForByteReproducibility = 'not established: PE timestamps and MSI package UUIDs may vary'
         artifacts = $hashes
     }
-    $provenance | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath 'dist/build-provenance.json' -Encoding utf8
-    $hashes | ForEach-Object { "$($_.sha256)  $($_.name)" } | Set-Content -LiteralPath 'dist/SHA256SUMS.txt' -Encoding ascii
+    $provenance | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$output/build-provenance.json" -Encoding utf8
+    $hashes | ForEach-Object { "$($_.sha256)  $($_.name)" } | Set-Content -LiteralPath "$output/SHA256SUMS.txt" -Encoding ascii
     $summary = "Built Archiwa $version at $commit. Package verification passed. Windows application tests: $runtimeStatus. This run does not publish a release."
     Write-Host $summary
     if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }

@@ -91,12 +91,18 @@ static bool install_payload(void) {
 }
 static bool install_app(bool *integrationComplete) {
     if(!install_payload()) return false;
+#ifdef ARCHIWA_SMOKE
+    /* UI tests must never touch a real Start menu, desktop or uninstall key. */
+    *integrationComplete=true;
+    return true;
+#else
     W uninstaller[PATH_CAP];
     bool startShortcut=*menu && shortcut(menu);
     bool desktopShortcut=SendMessageW(checkbox,CHECK_GET,0,0)!=BST_CHECKED || (*desktop && shortcut(desktop));
     bool registered=join(uninstaller,ARRAY(uninstaller),folder,L"Archiwa-Maintenance.exe") && register_install(uninstaller);
     *integrationComplete=startShortcut && desktopShortcut && registered;
     return true;
+#endif
 }
 static bool remove_file(const W *path) {
     return !*path || !exists(path) || DeleteFileW(path)!=0;
@@ -152,11 +158,6 @@ static LRESULT CALLBACK setup_proc(HWND hwnd,unsigned msg,WP w,LPARAM l) {
         if(LOW(w)==2) { DestroyWindow(hwnd); return 0; }
         if(LOW(w)==3 && HIGH(w)==1) { polish=SendMessageW(language,CB_GET,0,0)==0; translate(); return 0; }
         if(LOW(w)==1) {
-            if(!uninstall && !LoadLibraryExW(L"archiveint.dll",0,0x800)) {
-                MessageBoxW(hwnd,T("Ta wersja aplikacji wymaga aktualnego Windows 11.",
-                    "This version of the app requires an up-to-date Windows 11."),L"Archiwa",OK_ERROR);
-                return 0;
-            }
             bool integrationComplete=true;
             bool ok=uninstall ? uninstall_app() : install_app(&integrationComplete);
             if(!ok) {

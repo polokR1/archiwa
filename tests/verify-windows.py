@@ -248,7 +248,7 @@ def test_information_and_settings(executable, version, dest, archive):
             wait_until(lambda: "ZIP profiles and the extraction queue" in title(widget(window, 147)), "English help")
             button(window, 139)
             wait_until(lambda: f"Archiwa {version} (x64)" in title(widget(window, 147)), "Display release version")
-            assert "PoloQP" in title(widget(window, 147))
+            assert "PoloqP" in title(widget(window, 147)) and "libarchive" in title(widget(window, 147))
             button(window, 140)
             wait_until(lambda: "When reporting an issue" in title(widget(window, 147)), "English contact")
             assert title(widget(window, 141)) == "Copy support details"
@@ -298,13 +298,13 @@ def test_information_and_settings(executable, version, dest, archive):
 
 
 project = Path(__file__).resolve().parents[1]
-release = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else project.parent
 version = (project / "version.txt").read_text(encoding="utf-8").strip()
+release = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else project / "dist" / version
 build = project / "build"
 with tempfile.TemporaryDirectory(prefix="validation-",dir=build) as tmp:
     area = Path(tmp)
     env = dict(os.environ, LOCALAPPDATA=str(area))
-    setup = start(release / "Archiwa-Setup-x64.exe")
+    setup = start(build / "Archiwa-Setup-Smoke.exe")
     window = wait_until(lambda: inspect(setup, "ArchiwaSetup"), "Setup window")
     try:
         print("SETUP WINDOW",ascii(title(window)),flush=True)
@@ -370,7 +370,7 @@ with tempfile.TemporaryDirectory(prefix="validation-",dir=build) as tmp:
         drop(window,[out / names[0],out / names[1]])
         sources = next(h for h in widget_list(window) if kind(h)=="ListBox")
         wait_until(lambda: send(sources,0x18b,0,0)==2,"Dropped files not added")
-        for index, extension in enumerate((".zip",".7z",".tar.gz")):
+        for index, extension in enumerate((".zip",".7z",".tar.gz",".pqmem")):
             choose(widget(window,110),index)
             send(window,0x111,110|(1<<16),widget(window,110))
             if index == 0:
@@ -391,8 +391,27 @@ with tempfile.TemporaryDirectory(prefix="validation-",dir=build) as tmp:
                 print("DIALOG", ascii(title(current)) if current else "-", [(get_id(h),kind(h),ascii(title(h))) for h in widget_list(current)] if current else [],flush=True)
                 print("ROOT", [(get_id(h),kind(h),ascii(title(h))) for h in widget_list(window)],flush=True)
                 raise
-            dismiss(app,7)
+            if extension == ".pqmem":
+                saved = wait_until(lambda: inspect(app,"#32770"),"PQMEM confirmation")
+                controls = [(get_id(h),kind(h),ascii(title(h))) for h in widget_list(saved)]
+                assert title(saved) == "PoloqP" and any("AI memory saved" in line for _,_,line in controls), controls
+                confirm, = [h for h in widget_list(saved) if kind(h) == "Button"]
+                assert title(confirm).replace("&","").upper() == "OK", controls
+                assert post(confirm,0xf5,0,0)
+            else:
+                dismiss(app,7)
+            wait_until(lambda: not inspect(app,"#32770"), "Archive confirmation did not close")
             assert target.stat().st_size > 20
+        sys.path.insert(0, str(project / "memory"))
+        from pqmem import Snapshot
+        from contextlib import closing
+        with closing(Snapshot(area / "new.pqmem")) as memory:
+            memory.index()
+            assert len(memory.files) == 2
+            hit = memory.context("Unicode")
+            assert hit["items"][0]["text"] == "Unicode" and hit["blocks_read"] == 1
+            assert memory.read("knowledge/" + names[0]) == b"Archiwa ZIP"
+        print("PQMEM FROM WINDOWS UI, UTF-8 AND PARTIAL RETRIEVAL: PASS",flush=True)
         with zipfile.ZipFile(area / "new.zip") as z:
             assert set(z.namelist()) == set(names)
             assert all(file.flag_bits & 1 and file.compress_type==99 for file in z.infolist())

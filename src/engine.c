@@ -1,55 +1,8 @@
 #include "engine.h"
 
-#define NATIVE_FUNCTIONS(F) \
-    F(void *,archive_read_new,(void)) \
-    F(int,archive_read_support_filter_all,(void *)) \
-    F(int,archive_read_support_format_all,(void *)) \
-    F(int,archive_read_add_passphrase,(void *,const char *)) \
-    F(int,archive_read_open_filename_w,(void *,const W *,size_t)) \
-    F(int,archive_read_next_header,(void *,void **)) \
-    F(int,archive_read_data_skip,(void *)) \
-    F(int64_t,archive_read_data,(void *,void *,size_t)) \
-    F(int,archive_read_free,(void *)) \
-    F(const char *,archive_error_string,(void *)) \
-    F(const W *,archive_entry_pathname_w,(void *)) \
-    F(const char *,archive_entry_pathname_utf8,(void *)) \
-    F(unsigned,archive_entry_filetype,(void *)) \
-    F(const W *,archive_entry_hardlink_w,(void *)) \
-    F(const char *,archive_entry_hardlink_utf8,(void *)) \
-    F(int64_t,archive_entry_size,(void *)) \
-    F(int64_t,archive_entry_mtime,(void *)) \
-    F(int,archive_entry_mtime_is_set,(void *)) \
-    F(int,archive_entry_is_encrypted,(void *)) \
-    F(void *,archive_write_new,(void)) \
-    F(int,archive_write_set_format_zip,(void *)) \
-    F(int,archive_write_set_format_7zip,(void *)) \
-    F(int,archive_write_set_format_pax_restricted,(void *)) \
-    F(int,archive_write_add_filter_gzip,(void *)) \
-    F(int,archive_write_set_options,(void *,const char *)) \
-    F(int,archive_write_set_passphrase,(void *,const char *)) \
-    F(int,archive_write_open_filename_w,(void *,const W *)) \
-    F(int,archive_write_header,(void *,void *)) \
-    F(int64_t,archive_write_data,(void *,const void *,size_t)) \
-    F(int,archive_write_close,(void *)) \
-    F(int,archive_write_free,(void *)) \
-    F(void *,archive_entry_new,(void)) \
-    F(void,archive_entry_free,(void *)) \
-    F(void,archive_entry_copy_pathname_w,(void *,const W *)) \
-    F(void,archive_entry_set_filetype,(void *,unsigned)) \
-    F(void,archive_entry_set_perm,(void *,unsigned)) \
-    F(void,archive_entry_set_size,(void *,int64_t)) \
-    F(void,archive_entry_set_mtime,(void *,int64_t,long))
-
-#define DECLARE(ret,name,args) static ret (*name) args;
-NATIVE_FUNCTIONS(DECLARE)
-
-bool engine_init(void) {
-    Handle lib=LoadLibraryExW(L"archiveint.dll",0,0x800);
-    if(!lib) return false;
-#define LOAD(ret,name,args) name=(ret (*) args)GetProcAddress(lib,#name); if(!name) { FreeLibrary(lib); return false; }
-    NATIVE_FUNCTIONS(LOAD)
-    return true;
-}
+#define LIBARCHIVE_STATIC
+#include <archive.h>
+#include <archive_entry.h>
 
 static bool failed(Operation *op,Error code,const W *detail) {
     op->code=code;
@@ -65,7 +18,7 @@ static bool contains(const char *str,const char *word) {
     }
     return false;
 }
-static bool native_error(Operation *op,void *archive) {
+static bool native_error(Operation *op,struct archive *archive) {
     const char *s=archive_error_string(archive);
     Error code=ARCHIVE_ERROR;
     if(contains(s,"not supported") && (contains(s,"ncrypt") || contains(s,"assword"))) code=UNSUPPORTED_ENCRYPTION;
@@ -86,7 +39,7 @@ void entries_free(Entries *list) {
     release(list->items);
     *list=(Entries){0};
 }
-static bool add_entry(Entries *list,const W *name,void *entry,Operation *op) {
+static bool add_entry(Entries *list,const W *name,struct archive_entry *entry,Operation *op) {
     if(list->count==list->capacity) {
         unsigned capacity=list->capacity ? list->capacity*2 : 256;
         if(capacity>4194304) return failed(op,NO_MEMORY,0);
@@ -103,22 +56,33 @@ static bool add_entry(Entries *list,const W *name,void *entry,Operation *op) {
     };
     return true;
 }
-static void *reader(const W *path,const W *password,Operation *op) {
-    void *archive=archive_read_new();
+static struct archive *reader(const W *path,const W *password,Operation *op) {
+    struct archive *archive=archive_read_new();
     if(!archive) { failed(op,NO_MEMORY,0); return 0; }
-    archive_read_support_filter_all(archive);
-    archive_read_support_format_all(archive);
+    /* Only built-in codecs. The catch-all filter can run external programs. */
+    if(archive_read_support_filter_gzip(archive)!=ARCHIVE_OK ||
+       archive_read_support_filter_bzip2(archive)!=ARCHIVE_OK ||
+       archive_read_support_filter_lzma(archive)!=ARCHIVE_OK ||
+       archive_read_support_filter_lzip(archive)!=ARCHIVE_OK ||
+       archive_read_support_filter_xz(archive)!=ARCHIVE_OK ||
+       archive_read_support_filter_zstd(archive)!=ARCHIVE_OK ||
+       archive_read_support_filter_compress(archive)!=ARCHIVE_OK ||
+       archive_read_support_filter_uu(archive)!=ARCHIVE_OK ||
+       archive_read_support_filter_rpm(archive)!=ARCHIVE_OK ||
+       archive_read_support_format_all(archive)!=ARCHIVE_OK) {
+        native_error(op,archive); archive_read_free(archive); return NULL;
+    }
     if(*password) {
         char key[2048]={0};
         int count=WideCharToMultiByte(65001,0,password,-1,key,ARRAY(key),0,0);
         int result=count ? archive_read_add_passphrase(archive,key) : -30;
-        memset(key,0,sizeof(key));
+        SecureZeroMemory(key,sizeof(key));
         if(result<0) { failed(op,PASSWORD_ERROR,0); archive_read_free(archive); return 0; }
     }
     if(archive_read_open_filename_w(archive,path,65536)>=0) return archive;
     native_error(op,archive); archive_read_free(archive); return 0;
 }
-static const W *entry_name(void *entry,W *buffer) {
+static const W *entry_name(struct archive_entry *entry,W *buffer) {
     const W *name=archive_entry_pathname_w(entry);
     if(name && *name) return name;
     const char *utf8=archive_entry_pathname_utf8(entry);
@@ -130,9 +94,9 @@ static bool root_entry(const W *name) {
 }
 bool read_archive(const W *path,const W *password,Entries *list,Operation *op) {
     W buffer[PATH_CAP];
-    void *archive=reader(path,password,op);
+    struct archive *archive=reader(path,password,op);
     if(!archive) return false;
-    void *entry;
+    struct archive_entry *entry;
     int status;
     while(report(op,list->count) && (status=archive_read_next_header(archive,&entry))!=1) {
         if(status < -20) { native_error(op,archive); break; }
@@ -227,7 +191,7 @@ static bool temp_name(W *temp,const W *target) {
     number(n,GetTickCount64());
     return append(temp,PATH_CAP,n);
 }
-static bool read_data(void *archive,Handle output,Operation *op,unsigned index,int64_t size) {
+static bool read_data(struct archive *archive,Handle output,Operation *op,unsigned index,int64_t size) {
     char bytes[65536];
     int64_t count;
     uint64_t done=0, total=size>0 ? (uint64_t)size : 0;
@@ -255,9 +219,9 @@ static bool wanted(const Entries *list,const bool *selected,unsigned index,const
     return false;
 }
 static bool stream_archive(const W *path,const W *password,const W *base,const Entries *list,const bool *selected,Operation *op) {
-    void *archive=reader(path,password,op);
+    struct archive *archive=reader(path,password,op);
     if(!archive) return false;
-    void *entry;
+    struct archive_entry *entry;
     int status;
     unsigned index=0;
     W output[PATH_CAP], buffer[PATH_CAP];
@@ -310,7 +274,7 @@ bool unpack_archive(const W *path,const W *password,const W *destination,const E
 bool test_archive(const W *path,const W *password,Operation *op) {
     return stream_archive(path,password,0,0,0,op);
 }
-static bool add_source(void *archive,const W *source,const W *name,const Entry *expected,
+static bool add_source(struct archive *archive,const W *source,const W *name,const Entry *expected,
                        Operation *op,unsigned *count,unsigned depth) {
     if(depth>100 || !report(op,*count)) return op->code!=SUCCESS ? false : failed(op,IO_ERROR,source);
     DWORD attrs=GetFileAttributesW(source);
@@ -336,7 +300,7 @@ static bool add_source(void *archive,const W *source,const W *name,const Entry *
     if(expected && (size!=expected->size || ticks!=expected->stamp)) {
         CloseHandle(file); return failed(op,SOURCE_CHANGED,source);
     }
-    void *entry=archive_entry_new();
+    struct archive_entry *entry=archive_entry_new();
     if(!entry) { CloseHandle(file); return failed(op,NO_MEMORY,0); }
     archive_entry_copy_pathname_w(entry,name);
     archive_entry_set_filetype(entry,isFolder ? 0040000 : 0100000);
@@ -379,18 +343,22 @@ static bool add_source(void *archive,const W *source,const W *name,const Entry *
     FindClose(find);
     return ok;
 }
-static void *start_archive(const W *target,W *temp,Format format,unsigned level,const W *password,Operation *op) {
+static struct archive *start_archive(const W *target,W *temp,Format format,unsigned level,const W *password,Operation *op) {
     if(exists(target)) { failed(op,EXISTS,target); return 0; }
     if(!temp_name(temp,target)) { failed(op,IO_ERROR,target); return 0; }
     Handle placeholder=CreateFileW(temp,WRITE_ACCESS,0,0,CREATE_NEW,NORMAL_FILE,0);
     if(placeholder==BAD_HANDLE) { failed(op,IO_ERROR,target); return 0; }
     CloseHandle(placeholder);
-    void *archive=archive_write_new();
+    struct archive *archive=archive_write_new();
     if(!archive) { DeleteFileW(temp); failed(op,NO_MEMORY,0); return 0; }
     char quality[]="compression-level=6";
     quality[ARRAY(quality)-2]=(char)('0'+level);
     int status;
     switch(format) {
+    case PQMEM:
+        status=archive_write_set_format_zip(archive);
+        if(!status) status=archive_write_set_options(archive,"zip:compression=store");
+        break;
     case ZIP:
         status=archive_write_set_format_zip(archive);
         if(!status) status=archive_write_set_options(archive,"zip:hdrcharset=UTF-8");
@@ -404,12 +372,12 @@ static void *start_archive(const W *target,W *temp,Format format,unsigned level,
         if(!status) status=archive_write_set_options(archive,"pax:hdrcharset=UTF-8");
     }
     if(!status && format==SEVEN_Z && level==9) status=archive_write_set_options(archive,"7zip:compression=lzma2");
-    if(!status) status=archive_write_set_options(archive,quality);
+    if(!status && format!=PQMEM) status=archive_write_set_options(archive,quality);
     if(!status && *password && format==ZIP) {
         char key[2048]={0};
         int n=WideCharToMultiByte(65001,0,password,-1,key,ARRAY(key),0,0);
         status=n ? archive_write_set_passphrase(archive,key) : -30;
-        memset(key,0,sizeof(key));
+        SecureZeroMemory(key,sizeof(key));
         if(!status) status=archive_write_set_options(archive,"zip:encryption=aes256");
     }
     if(!status) status=archive_write_open_filename_w(archive,temp);
@@ -419,7 +387,7 @@ static void *start_archive(const W *target,W *temp,Format format,unsigned level,
     DeleteFileW(temp);
     return 0;
 }
-static bool finish_archive(void *archive,const W *temp,const W *target,bool ok,unsigned done,Operation *op) {
+static bool finish_archive(struct archive *archive,const W *temp,const W *target,bool ok,unsigned done,Operation *op) {
     if(ok && archive_write_close(archive)!=0) ok=native_error(op,archive);
     archive_write_free(archive);
     if(ok) ok=report(op,done);
@@ -428,6 +396,8 @@ static bool finish_archive(void *archive,const W *temp,const W *target,bool ok,u
     return ok;
 }
 bool make_archive(const W *target,const W *const *paths,unsigned count,Format format,unsigned level,const W *password,Operation *op) {
+    if(format!=ZIP && *password) return failed(op,UNSUPPORTED_ENCRYPTION,0);
+    if(format==PQMEM && count>256) return failed(op,MEMORY_INPUT,0);
     for(unsigned i=0;i<count;i++) {
         const W *name=basename_w(paths[i]);
         if(!*name) return failed(op,IO_ERROR,paths[i]);
@@ -435,12 +405,20 @@ bool make_archive(const W *target,const W *const *paths,unsigned count,Format fo
         if(directory(paths[i]) && length(target)>n && target[n]==L'\\' &&
            CompareStringOrdinal(paths[i],(int)n,target,(int)n,1)==2) return failed(op,IO_ERROR,target);
         for(unsigned j=0;j<i;j++) {
-            if(equal(name,basename_w(paths[j]))) return failed(op,DUPLICATE_INPUT,name);
+            const W *other=basename_w(paths[j]);
+            /* PQMEM names are also normalized by the Unicode search index. */
+            if(equal(name,other) || (format==PQMEM &&
+               CompareStringEx(LOCALE_NAME_INVARIANT,NORM_IGNORECASE,name,-1,other,-1,NULL,NULL,0)==CSTR_EQUAL))
+                return failed(op,DUPLICATE_INPUT,name);
         }
     }
     W temp[PATH_CAP];
-    void *archive=start_archive(target,temp,format,level,password,op);
+    struct archive *archive=start_archive(target,temp,format,level,password,op);
     if(!archive) return false;
+    if(format==PQMEM) {
+        bool packed=pqmem_write(archive,paths,count,level,op);
+        return finish_archive(archive,temp,target,packed,count,op);
+    }
     bool ok=true;
     unsigned done=0;
     for(unsigned i=0;i<count && ok;i++) ok=add_source(archive,paths[i],basename_w(paths[i]),0,op,&done,0);
@@ -449,7 +427,7 @@ bool make_archive(const W *target,const W *const *paths,unsigned count,Format fo
 bool make_profile_zip(const W *target,const W *root,const Entries *files,unsigned level,Operation *op) {
     if(!files->count) return failed(op,NO_MATCHES,0);
     W temp[PATH_CAP];
-    void *archive=start_archive(target,temp,ZIP,level,L"",op);
+    struct archive *archive=start_archive(target,temp,ZIP,level,L"",op);
     if(!archive) return false;
     bool ok=true;
     unsigned done=0;

@@ -1,6 +1,7 @@
 #include <winver.h>
 #include "archiwa-build.h"
 
+102 RCDATA "licenses.utf16"
 1 ICON "../packaging/assets/Archiwa.ico"
 
 LANGUAGE 9, 1
@@ -30,7 +31,7 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "PoloQP"
+            VALUE "CompanyName", "PoloqP"
             VALUE "FileDescription", "Archiwa"
             VALUE "FileVersion", ARCHIWA_VERSION
             VALUE "ProductName", "Archiwa"
