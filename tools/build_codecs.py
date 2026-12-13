@@ -15,6 +15,7 @@ SOURCES = {
     "xz-5.8.5": ("tukaani-project/xz", "7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789", "COPYING.0BSD"),
     "zstd-1.6.0": ("facebook/zstd", "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8", "LICENSE"),
     "bzip2-1.0.8": (None, "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269", "LICENSE"),
+    "lz4-1.11.1": ("lz4/lz4", "683fed08a844ad012196381e40badf80c0bbe4962959761416d41c9e67d77ec7", "lib/LICENSE"),
     "libarchive-3.8.11": ("libarchive/libarchive", "900fe9fc7237c2b04f090f3c3648de8fe597525771f5035016537ce2d667d12b", "COPYING"),
 }
 
@@ -82,7 +83,14 @@ def build():
         if (obj / "complete").exists():
             continue
         print("Building", name, flush=True)
-        if component == "bzip2":
+        if component == "lz4":
+            files = [src / "lib" / (s + ".c") for s in ("lz4", "lz4hc", "lz4frame", "xxhash")]
+            run(["cl.exe", "/nologo", "/O2", "/MT", "/c", "/D_CRT_SECURE_NO_WARNINGS", *files], obj)
+            run(["lib.exe", "/nologo", "/OUT:" + str(lib / "lz4.lib"),
+                 *[p.with_suffix(".obj").name for p in files]], obj)
+            for name in ("lz4.h", "lz4hc.h", "lz4frame.h"):
+                shutil.copyfile(src / "lib" / name, inc / name)
+        elif component == "bzip2":
             files = [src / (s + ".c") for s in ("blocksort", "huffman", "crctable", "randtable",
                                                  "compress", "decompress", "bzlib")]
             run(["cl.exe", "/nologo", "/O2", "/MT", "/c", "/D_CRT_SECURE_NO_WARNINGS", *files], obj)
@@ -98,11 +106,12 @@ def build():
                          "ZSTD_USE_STATIC_RUNTIME=ON"],
                 "libarchive": ["MSVC_USE_STATIC_CRT=ON", "ENABLE_CNG=ON", "ENABLE_OPENSSL=OFF",
                     *["ENABLE_" + x + "=OFF" for x in ("TEST", "TAR", "CPIO", "CAT", "UNZIP",
-                      "ICONV", "LIBXML2", "EXPAT", "BSDXML", "LIBB2", "LZ4", "PCREPOSIX", "PCRE2POSIX")]],
+                      "ICONV", "LIBXML2", "EXPAT", "BSDXML", "LIBB2", "PCREPOSIX", "PCRE2POSIX")]],
             }[component]
             if component == "libarchive":
                 for pattern, variable in [("libz*.lib", "ZLIB_LIBRARY"), ("*lzma.lib", "LIBLZMA_LIBRARY"),
-                                          ("*zstd*.lib", "ZSTD_LIBRARY"), ("bz2.lib", "BZIP2_LIBRARY")]:
+                                          ("*zstd*.lib", "ZSTD_LIBRARY"), ("bz2.lib", "BZIP2_LIBRARY"),
+                                          ("lz4.lib", "LZ4_LIBRARY")]:
                     binary, = (p for p in lib.glob(pattern) if variable != "ZLIB_LIBRARY" or "zstd" not in p.name)
                     flags.append(variable + "=" + binary.as_posix())
             if component == "zstd":
@@ -116,8 +125,8 @@ def build():
         (obj / "complete").touch()
     for path in sorted(lib.glob("*.lib")):
         archives.append(str(path))
-    if len(archives) != 5:
-        raise RuntimeError(f"Expected 5 static libraries: {archives}")
+    if len(archives) != len(SOURCES):
+        raise RuntimeError(f"Expected {len(SOURCES)} static libraries: {archives}")
     (BUILD / "licenses.utf16").write_bytes(("\n\n".join(notices).replace("\r\n", "\n")
         .replace("\n", "\r\n") + "\0").encode("utf-16le"))
     (BUILD / "codecs.json").write_text(json.dumps({"sources": SOURCES, "include": str(inc),

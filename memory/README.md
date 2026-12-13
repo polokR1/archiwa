@@ -23,8 +23,8 @@ Wybierz pozycję bez dopisku „archiwum”, aby użyć przygotowanego GGUF od r
 Poniższe polecenia uruchom z katalogu repozytorium. Pierwsze potrzebuje jedynie Pythona i paczki. Drugie wysyła pytanie do lokalnego modelu. Bez `-Question` można zadawać kolejne pytania. Pusty wiersz kończy sesję.
 
 ```powershell
-python -B -X utf8 .\memory\pqmem.py .\dist\1.3.1\Przyklad.pqmem --query Latarnia --bytes 3072
-.\memory\LocalDev-PQMEM.ps1 -Archive .\dist\1.3.1\Przyklad.pqmem -Question 'Latarnia — podaj wyłącznie kod kontrolny.'
+python -B -X utf8 .\memory\pqmem.py .\dist\1.4.0\Przyklad.pqmem --query Latarnia --bytes 3072
+.\memory\LocalDev-PQMEM.ps1 -Archive .\dist\1.4.0\Przyklad.pqmem -Question 'Latarnia — podaj wyłącznie kod kontrolny.'
 ```
 
 Parametr `-Backend` przyjmuje `auto`, `cpu`, `vulkan` lub `vulkan10`. W trybie ręcznym `vulkan` używa sześciu wątków. `-Model` przyjmuje ścieżkę do zaufanego pliku GGUF albo paczki PQMODEL ze znanym modelem. W trybie tylko do odczytu agent zwraca odpowiedź oraz źródła. Nie planuje operacji zapisu ani nauki.

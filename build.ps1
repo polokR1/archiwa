@@ -98,7 +98,7 @@ try {
     $archiveLibs = @($codecs.libraries) + @('bcrypt.lib', 'crypt32.lib', 'xmllite.lib', 'shlwapi.lib')
     & $resources /nologo /i $build /fo app.res ..\src\app.rc
     if ($LASTEXITCODE -ne 0) { throw 'Could not build Archiwa resources.' }
-    & $compilerPath @common "/I$($codecs.include)" "/Fe$appBinary" ..\src\app.c ..\src\engine.c ..\src\pqmem.c ..\src\profiles.c ..\src\win.c app.res @archiveLibs @libraries @linkFlags
+    & $compilerPath @common "/I$($codecs.include)" "/Fe$appBinary" ..\src\app.c ..\src\engine.c ..\src\streams.c ..\src\wim.c ..\src\pqmem.c ..\src\profiles.c ..\src\win.c app.res @archiveLibs @libraries @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'Archiwa.exe build failed.' }
     '101 RCDATA "Archiwa.exe"' | Set-Content -LiteralPath 'payload.rc' -Encoding ascii
     & $resources /nologo /fo payload.res payload.rc
@@ -106,7 +106,7 @@ try {
     & $compilerPath @common "/Fe$setupBinary" ..\src\setup.c ..\src\win.c app.res payload.res @libraries @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'Archiwa-Setup-x64.exe build failed.' }
     if ($Smoke) {
-        & $compilerPath @common '/I..\src' /Foengine_test.obj "/Fe$build\verify-engine.exe" ..\tests\engine.c engine.obj pqmem.obj win.obj @archiveLibs @libraries /link /STACK:8388608
+        & $compilerPath @common '/I..\src' /Foengine_test.obj "/Fe$build\verify-engine.exe" ..\tests\engine.c engine.obj streams.obj wim.obj pqmem.obj win.obj @archiveLibs @libraries /link /STACK:8388608
         if ($LASTEXITCODE -ne 0) { throw 'Engine test build failed.' }
         $example = Join-Path $build ([Guid]::NewGuid().ToString('N') + '.pqmem')
         & "$build\verify-engine.exe" pack $example pqmem "$PSScriptRoot\memory\Przyklad.md" "$PSScriptRoot\memory\Instrukcja.md" "$PSScriptRoot\memory\Pamiec.md"

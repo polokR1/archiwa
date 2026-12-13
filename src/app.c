@@ -10,7 +10,7 @@ enum { OPEN=101, EXTRACT, CHECK, SETTINGS, NEW_ARCHIVE, ADD_FILES, ADD_DIR, REMO
        PROFILE_SAVE, PROFILE_DELETE, PROFILE_PREVIEW, PROFILE_PACK,
        QUEUE, QUEUE_ADD, QUEUE_REMOVE, QUEUE_RUN, QUEUE_OPEN, QUEUE_FOLDER,
        HELP_PAGE, ABOUT_PAGE, CONTACT_PAGE, SUPPORT_COPY, SUPPORT_EMAIL, SUPPORT_SITE,
-       START_VIEW, DEST_WITHOUT_PROMPT, RESET_PREFS, DETAIL_TEXT,
+       START_VIEW, DEST_WITHOUT_PROMPT, RESET_PREFS, DETAIL_TEXT, SPLIT_ARCHIVE, RECOVER_ZIP, PART_SIZE,
        DONE=0x8010, PROGRESS, FILE_PROGRESS, QUEUE_ITEM, QUEUE_RESULT };
 enum { MODE_READ, MODE_CREATE, MODE_SETTINGS, MODE_PROFILES, MODE_QUEUE, MODE_HELP, MODE_ABOUT, MODE_CONTACT };
 typedef enum { QUEUED, EXTRACTED, FAILED } QueueState;
@@ -24,7 +24,7 @@ typedef struct {
 typedef struct {
     Handle window, appIcon, title, subtitle, readTab, writeTab, settings, status, progress, cancel;
     Handle help, about, contact, detailText, supportCopy, supportEmail, supportSite;
-    Handle open, extract, check, path, entries, addFiles, addDir, remove, sources;
+    Handle open, extract, check, split, recover, partSize, path, entries, addFiles, addDir, remove, sources;
     Handle formatLabel, format, levelLabel, level, passLabel, password, create;
     Handle langLabel, lang, defaultLabel, defaultFormat, defaultLevelLabel, defaultLevel,
         destLabel, dest, pickDest, openFolder, save, back, startLabel, startView, skipPrompt, reset;
@@ -53,16 +53,20 @@ typedef struct {
     W queueDestination[PATH_CAP];
     bool *selected;
     Format workFormat;
-    unsigned workLevel;
+    unsigned workLevel, recovered;
+    uint64_t volumeBytes;
+    W repairSource[PATH_CAP];
     Operation operation;
     Preferences prefs;
 } App;
 static App app;
-static const W *formats[]={L"ZIP",L"7z",L"TAR.GZ",L"PQMEM (AI)"};
+static const W *formats[FORMAT_COUNT];
+static const W *volumeSizes[]={L"1 MiB",L"10 MiB",L"100 MiB",L"700 MiB",L"1 GiB",L"2 GiB",L"4 GiB"};
+static const unsigned volumeMiB[]={1,10,100,700,1024,2048,4096};
 static const unsigned levels[]={1,6,9};
 static const int start_modes[]={MODE_READ,MODE_CREATE,MODE_PROFILES,MODE_QUEUE};
 #define T(pl,en) (app.prefs.polish ? L##pl : L##en)
-#define ARCHIVE_FILTER L"*.zip;*.rar;*.7z;*.tar;*.gz;*.tgz;*.bz2;*.xz;*.zst;*.cab;*.iso;*.001;*.pqmem"
+#define ARCHIVE_FILTER L"*.zip;*.rar;*.7z;*.tar;*.gz;*.tgz;*.bz2;*.xz;*.zst;*.lz4;*.tbz;*.tbz2;*.txz;*.tzst;*.cab;*.iso;*.wim;*.001;*.pqmem;*.pqa"
 
 static void profile_choices(int);
 static void profile_field_reset(void);
@@ -89,11 +93,27 @@ static void count_status(void) {
     if(app.mode==MODE_CREATE && SendMessageW(app.format,CB_GET,0,0)==PQMEM)
         append(text,ARRAY(text),T("   •   TXT i MD w UTF-8   •   Paczka bez szyfrowania",
                                   "   •   UTF-8 TXT and MD   •   Unencrypted package"));
+    if(app.mode==MODE_CREATE) {
+        Format f=(Format)SendMessageW(app.format,CB_GET,0,0);
+        if(single_file(f)) append(text,ARRAY(text),T("   •   Tylko jeden plik. Do wielu plików wybierz TAR z kompresją.",
+                                                   "   •   One file only. Choose compressed TAR for multiple files."));
+        if(f==PQA) append(text,ARRAY(text),T("   •   PQA PoloqP   •   Format testowy bez szyfrowania",
+                                            "   •   PoloqP PQA   •   Experimental unencrypted format"));
+        if(f==ZIP_64) append(text,ARRAY(text),T("   •   ZIP64   •   Rozszerzenie .zip","   •   ZIP64   •   .zip extension"));
+    }
     status(text);
 }
 static int index_of(Handle item,int max,int fallback) {
     int value=(int)SendMessageW(item,CB_GET,0,0);
     return value>=0 && value<max ? value : fallback;
+}
+static void format_controls(void) {
+    Format f=(Format)index_of(app.format,FORMAT_COUNT,ZIP);
+    EnableWindow(app.password,!app.busy && supports_password(f));
+    EnableWindow(app.addDir,!app.busy && f!=PQMEM && !single_file(f));
+    EnableWindow(app.level,!app.busy && supports_level(f));
+    EnableWindow(app.levelLabel,supports_level(f));
+    EnableWindow(app.passLabel,supports_password(f));
 }
 static void combo(Handle c,const W *const *items,unsigned size,int chosen) {
     SendMessageW(c,CB_RESET,0,0);
@@ -115,7 +135,7 @@ static void preferences_load(void) {
     CloseHandle(file);
     if(ok && (read==offsetof(Preferences,startView) || read==sizeof(incoming)) &&
        incoming.destination[ARRAY(incoming.destination)-1]==0 &&
-       incoming.format>=0 && incoming.format<3 && incoming.level>=0 && incoming.level<3 &&
+       incoming.format>=0 && incoming.format<FORMAT_COUNT && incoming.level>=0 && incoming.level<3 &&
        incoming.startView>=0 && incoming.startView<(int)ARRAY(start_modes) &&
        (incoming.defaultWithoutPrompt==0 || incoming.defaultWithoutPrompt==1)) {
         app.prefs=incoming;
@@ -148,7 +168,7 @@ static void settings_form(const Preferences *prefs) {
     const W *languages[]={L"Polski",L"English"};
     const W *views[]={T("Zawartość archiwum","Archive contents"),T("Nowe archiwum","New archive"),
         T("Profile ZIP","ZIP profiles"),T("Kolejka","Extract queue")};
-    combo(app.defaultFormat,formats,3,prefs->format);
+    combo(app.defaultFormat,formats,FORMAT_COUNT,prefs->format);
     combo(app.defaultLevel,quality,3,prefs->level);
     combo(app.lang,languages,2,prefs->polish ? 0 : 1);
     combo(app.startView,views,ARRAY(views),prefs->startView);
@@ -168,7 +188,9 @@ static void translate(void) {
     caption(app.supportSite,T("Otwórz stronę wsparcia…","Open support site…"));
     caption(app.open,T("Otwórz archiwum…","Open archive…"));
     caption(app.extract,T("Rozpakuj…","Extract…"));
-    caption(app.check,T("Sprawdź archiwum","Test archive"));
+    caption(app.check,T("Sprawdź","Test"));
+    caption(app.recover,T("Odzyskaj ZIP…","Recover ZIP…"));
+    caption(app.split,T("Podziel","Split"));
     caption(app.addFiles,T("Dodaj pliki…","Add files…"));
     caption(app.addDir,T("Dodaj folder…","Add folder…"));
     caption(app.remove,T("Usuń zaznaczenie","Remove selected"));
@@ -258,7 +280,7 @@ static void show_details(int view) {
             "Otwieranie i rozpakowywanie\r\n"
             "Przeciągnij archiwum do okna lub użyj przycisku Otwórz archiwum. Zaznacz pliki do wypakowania albo wybierz Rozpakuj, aby wypakować całość do osobnego folderu.\r\n\r\n"
             "Tworzenie archiwum\r\n"
-            "Na karcie Nowe archiwum dodaj pliki lub foldery. Wybierz ZIP, 7z lub TAR.GZ i poziom kompresji. Dla ZIP możesz ustawić hasło.\r\n\r\n"
+            "Wybierz ZIP, ZIP64, 7z, TAR, skompresowany TAR, ISO lub testowy PQA. ZIP i ZIP64 obsługują hasło. GZ, BZ2, XZ, ZST i LZ4 kompresują jeden plik. Wybierz wariant TAR dla folderów.\r\n\r\nCzęści i odzyskiwanie\r\nOtwórz ZIP lub 7z, wybierz rozmiar i kliknij Podziel. Program utworzy nowy folder obok archiwum. Do odczytu otwórz .001. Odzyskaj ZIP pozwala wybrać plik z uszkodzonym katalogiem i zapisać osobną kopię. Sprawdź listę odzyskanych plików. Szyfrowanie i uszkodzone dane uniemożliwiają odzyskanie.\r\n\r\n"
             "Pamięć AI (PQMEM)\r\n"
             "Dodaj pojedyncze pliki TXT lub MD w UTF-8. Wybierz PQMEM (AI). Paczka jest jawna. Zawiera manifest i bloki dla LocalDev AI. Rozpakowanie pokazuje te składniki.\r\n\r\n"
             "Profile ZIP i kolejka\r\n"
@@ -268,7 +290,7 @@ static void show_details(int view) {
             "Open and extract\r\n"
             "Drop an archive into the window or choose Open archive. Select the files to extract or choose Extract to unpack the entire archive to a separate folder.\r\n\r\n"
             "Create an archive\r\n"
-            "Add files or folders on the New archive tab. Choose ZIP, 7z or TAR.GZ and a compression level. ZIP supports a password.\r\n\r\n"
+            "Choose ZIP, ZIP64, 7z, TAR, compressed TAR, ISO or experimental PQA. ZIP and ZIP64 support passwords. GZ, BZ2, XZ, ZST and LZ4 compress just one file. Use a TAR variant for folders.\r\n\r\nParts and recovery\r\nOpen a ZIP or 7z file, choose a size and click Split. Parts go into a new folder next to the archive. Open .001 to read the set. Recover ZIP can rebuild a damaged directory in a separate file. Check the recovered file list. Encrypted entries and damaged data are unsupported.\r\n\r\n"
             "AI memory (PQMEM)\r\n"
             "Add individual UTF-8 TXT or MD files and select PQMEM (AI). The package is unencrypted. Extraction shows the manifest and blocks for LocalDev AI.\r\n\r\n"
             "ZIP profiles and the extraction queue\r\n"
@@ -276,8 +298,8 @@ static void show_details(int view) {
             "Settings\r\n"
             "Choose your language, startup view and default extraction folder. Select Save settings to apply the changes."));
     } else if(about) {
-        swprintf_s(body,ARRAY(body),T("Archiwa %ls (x64)\r\nPoloqP\r\n\r\nWbudowany silnik libarchive działa offline. Program obsługuje ZIP, 7z, TAR.GZ i odczyt RAR.\r\n\r\nBiblioteki i licencje\r\n\r\n",
-            "Archiwa %ls (x64)\r\nPoloqP\r\n\r\nBuilt-in offline libarchive engine for ZIP, 7z, TAR.GZ and RAR reading.\r\n\r\nLibraries and licenses\r\n\r\n"),
+        swprintf_s(body,ARRAY(body),T("Archiwa %ls (x64)\r\nPoloqP\r\n\r\nWbudowany silnik libarchive działa offline. Program obsługuje m.in. ZIP64, 7z, TAR, ISO, PQA i odczyt RAR, CAB i WIM.\r\n\r\nBiblioteki i licencje\r\n\r\n",
+            "Archiwa %ls (x64)\r\nPoloqP\r\n\r\nBuilt-in offline libarchive engine for ZIP64, 7z, TAR, ISO, PQA and RAR, CAB and WIM reading.\r\n\r\nLibraries and licenses\r\n\r\n"),
             ARCHIWA_VERSION_WIDE);
         HRSRC resource=FindResourceW(instance,MAKEINTRESOURCEW(102),RT_RCDATA);
         const W *notices=resource ? LockResource(LoadResource(instance,resource)) : NULL;
@@ -318,20 +340,27 @@ static void layout(void) {
     move(app.help,width-453,24,86,34);
     move(app.readTab,24,101,175,34); move(app.writeTab,207,101,156,34);
     move(app.profileTab,371,101,133,34); move(app.queueTab,512,101,141,34);
-    move(app.open,24,150,172,34); move(app.extract,204,150,130,34); move(app.check,342,150,172,34);
+    int pad=min(18,max(0,(interior-650)/5));
+    int x=24;
+    move(app.open,x,150,141+pad,34); x+=147+pad;
+    move(app.extract,x,150,104+pad,34); x+=110+pad;
+    move(app.check,x,150,83+pad,34); x+=89+pad;
+    move(app.recover,x,150,122+pad,34);
+    move(app.partSize,width-191-pad,152,86,240);
+    move(app.split,width-99-pad,150,75+pad,34);
     move(app.path,26,194,interior-4,24);
     move(app.entries,24,224,interior,bottom-235);
     SendMessageW(app.entries,LV_COLWIDTH,0,interior-240);
     move(app.addFiles,24,150,145,34); move(app.addDir,177,150,145,34); move(app.remove,330,150,165,34);
     move(app.sources,24,196,interior,bottom-322);
     int options=bottom-113;
-    move(app.formatLabel,24,options,138,22); move(app.format,24,options+24,138,150);
+    move(app.formatLabel,24,options,138,22); move(app.format,24,options+24,138,416);
     move(app.levelLabel,175,options,145,22); move(app.level,175,options+24,145,150);
     move(app.passLabel,334,options,interior-309,22); move(app.password,334,options+24,interior-310,29);
     move(app.create,width-222,options+66,198,34);
     move(app.langLabel,24,153,270,22); move(app.lang,24,177,180,150);
     move(app.startLabel,231,153,260,22); move(app.startView,231,177,205,150);
-    move(app.defaultLabel,24,225,195,22); move(app.defaultFormat,24,250,180,145);
+    move(app.defaultLabel,24,225,195,22); move(app.defaultFormat,24,250,180,416);
     move(app.defaultLevelLabel,231,225,220,22); move(app.defaultLevel,231,250,180,145);
     move(app.destLabel,24,303,interior,22); move(app.dest,24,330,interior-126,30);
     move(app.pickDest,width-142,330,118,30); move(app.openFolder,24,371,interior,29);
@@ -363,7 +392,7 @@ static void layout(void) {
     move(app.cancel,width-180,bottom+15,156,34); move(app.progress,24,bottom+4,interior-166,12);
 }
 static void mode(int value) {
-    const Handle readGroup[]={app.open,app.extract,app.check,app.path,app.entries};
+    const Handle readGroup[]={app.open,app.extract,app.check,app.recover,app.partSize,app.split,app.path,app.entries};
     const Handle writeGroup[]={app.addFiles,app.addDir,app.remove,app.sources,app.formatLabel,app.format,
         app.levelLabel,app.level,app.passLabel,app.password,app.create};
     const Handle prefsGroup[]={app.langLabel,app.lang,app.defaultLabel,app.defaultFormat,app.defaultLevelLabel,
@@ -575,6 +604,18 @@ static void show_preview(void) {
 
 static const W *error_message(Error code) {
     switch(code) {
+    case ISO_NAME: return T("ISO Joliet wymaga nazw do 64 znaków z podstawowej płaszczyzny Unicode. Skróć nazwę lub wybierz ZIP.",
+                            "ISO Joliet needs names of up to 64 Unicode BMP characters. Shorten the name or choose ZIP.");
+    case SINGLE_INPUT: return T("Wybierz jeden plik. Dla folderów lub wielu plików użyj formatu TAR z kompresją.",
+                                "Select one file. Use compressed TAR for folders or multiple files.");
+    case BAD_PARTS: return T("Otwórz pierwszą część .001. Wszystkie części muszą być w tym samym folderze.",
+                             "Open the first part .001. Keep all numbered parts in the same folder.");
+    case SPLIT_SIZE: return T("Wybierz rozmiar części, który daje od 2 do 999 plików.",
+                              "Choose a volume size that produces 2 to 999 files.");
+    case RECOVERY_ERROR: return T("Nie udało się odbudować katalogu ZIP. Sprawdź, czy nagłówki i dane plików są kompletne.",
+                                  "Could not rebuild the ZIP directory. Check for incomplete headers or file data.");
+    case WIM_ERROR: return T("Nie udało się odczytać obrazu WIM za pomocą składnika Windows.",
+                             "Could not read the WIM image with the Windows imaging component.");
     case MEMORY_INPUT: return T("PQMEM wymaga od 1 do 256 niepustych plików TXT lub MD w UTF-8. Limit to 2 MiB na plik i 64 MiB łącznie.",
         "PQMEM requires 1–256 nonempty UTF-8 TXT or MD files, up to 2 MiB per file and 64 MiB total.");
     case PASSWORD_ERROR: return T("Archiwum wymaga poprawnego hasła.","The archive requires the correct password.");
@@ -775,6 +816,8 @@ static DWORD worker(void *unused) {
     case OPEN: read_archive(app.target,key,&app.incoming,&app.operation); break;
     case EXTRACT: unpack_archive(app.archive,key,app.target,&app.entriesData,app.selected,&app.operation); break;
     case CHECK: test_archive(app.archive,key,&app.operation); break;
+    case SPLIT_ARCHIVE: split_archive(app.archive,app.target,app.volumeBytes,&app.operation); break;
+    case RECOVER_ZIP: recover_zip(app.repairSource,app.target,&app.recovered,&app.operation); break;
     case CREATE: make_archive(app.target,(const W *const *)app.inputs,app.count,app.workFormat,app.workLevel,key,&app.operation); break;
     case PROFILE_PREVIEW: scan_profile(&app.activeProfile,app.profileTarget,&app.preview,&app.operation); break;
     case PROFILE_PACK: make_profile_zip(app.profileTarget,app.activeProfile.source,&app.preview,app.workLevel,&app.operation); break;
@@ -784,7 +827,7 @@ static DWORD worker(void *unused) {
 }
 static void busy(bool active) {
     app.busy=active;
-    const Handle actions[]={app.open,app.extract,app.check,app.addFiles,app.addDir,app.remove,app.create,
+    const Handle actions[]={app.open,app.extract,app.check,app.recover,app.partSize,app.split,app.addFiles,app.addDir,app.remove,app.create,
         app.format,app.level,app.password,app.entries,app.sources,app.readTab,app.writeTab,app.settings,
         app.help,app.about,app.contact,
         app.profileTab,app.profilePick,app.profileName,app.profileSource,app.profileSourceBrowse,app.profileTypes,
@@ -792,8 +835,7 @@ static void busy(bool active) {
         app.profilePack,app.profileList,app.queueTab,app.queueAdd,app.queueRemove,app.queueRun,app.queueOpen,
         app.queueFolder,app.queueList};
     for(unsigned i=0;i<ARRAY(actions);i++) EnableWindow(actions[i],!active);
-    EnableWindow(app.password,!active && index_of(app.format,ARRAY(formats),0)==ZIP);
-    EnableWindow(app.addDir,!active && index_of(app.format,ARRAY(formats),0)!=PQMEM);
+    format_controls();
     EnableWindow(app.profileDelete,!active && index_of(app.profilePick,(int)app.profiles.count+1,0)>0);
     EnableWindow(app.profilePack,!active && app.profileReady);
     ShowWindow(app.cancel,active ? SHOW : 0); EnableWindow(app.cancel,TRUE);
@@ -850,6 +892,18 @@ static void finish_work(void) {
         if(app.prefs.openFolder) ShellExecuteW(app.window,L"open",app.target,0,0,NORM);
         break;
     case CHECK: status(T("Sprawdzono dane archiwum. Brak zgłoszonych błędów.","Archive data checked. No errors reported.")); break;
+    case SPLIT_ARCHIVE:
+        status(T("Części zapisano w nowym folderze obok archiwum. Otwórz plik .001.",
+                 "Parts saved in a new folder next to the archive. Open the .001 file."));
+        if(app.prefs.openFolder) ShellExecuteW(app.window,L"open",app.target,0,0,NORM);
+        break;
+    case RECOVER_ZIP: {
+        W text[240];
+        swprintf_s(text,ARRAY(text),T("Odbudowano ZIP. Liczba wpisów %u. Sprawdź kompletność kopii.",
+            "Rebuilt ZIP. Entries recovered: %u. Check the copy for missing files."),app.recovered);
+        status(text);
+        break;
+    }
     case CREATE:
         caption(app.password,L""); status(T("Zapisano archiwum.","Archive saved."));
         if(app.workFormat==PQMEM) {
@@ -889,7 +943,13 @@ static bool extraction_target(const W *archive,const W *root,W *target) {
     W *ext=0;
     for(W *p=name;*p;p++) if(*p==L'.') ext=p;
     if(ext && ext!=name) {
-        if(equal(ext,L".gz") && ext-name>=4 && CompareStringOrdinal(ext-4,4,L".tar",4,1)==2 && ext-4!=name) ext-=4;
+        if((equal(ext,L".gz") || equal(ext,L".bz2") || equal(ext,L".xz") || equal(ext,L".zst") || equal(ext,L".lz4")) &&
+           ext-name>4 && CompareStringOrdinal(ext-4,4,L".tar",4,1)==CSTR_EQUAL) ext-=4;
+        else if(equal(ext,L".001")) {
+            *ext=0;
+            W *inner=wcsrchr(name,L'.');
+            if(inner && inner!=name && (equal(inner,L".7z") || equal(inner,L".zip"))) ext=inner;
+        }
         *ext=0;
     }
     if(!valid_filename(name) && !copy(name,ARRAY(name),L"Archiwa")) return false;
@@ -930,17 +990,22 @@ static void run_queue(void) {
 }
 static void create_archive(void) {
     if(!app.count) { status(T("Dodaj co najmniej jeden plik lub folder.","Add at least one file or folder.")); return; }
-    const W *filters[]={L"ZIP (*.zip)\0*.zip\0",L"7z (*.7z)\0*.7z\0",L"TAR.GZ (*.tar.gz)\0*.tar.gz\0",L"PQMEM (*.pqmem)\0*.pqmem\0"};
-    const W *extensions[]={L"zip",L"7z",L"tar.gz",L"pqmem"};
     int format=index_of(app.format,ARRAY(formats),0);
-    if(format!=ZIP && GetWindowTextLengthW(app.password)) {
+    if(single_file(format) && (app.count!=1 || directory(app.inputs[0]))) {
+        status(error_message(SINGLE_INPUT)); return;
+    }
+    if(!supports_password(format) && GetWindowTextLengthW(app.password)) {
         MessageBoxW(app.window,T("Ten format nie szyfruje danych. Wybierz ZIP albo usuń hasło w polu ZIP.",
             "This format is not encrypted. Select ZIP or clear the ZIP password."),L"Archiwa",OK_ERROR);
         return;
     }
     W path[PATH_CAP]=L"";
-    if(!pick_file(path,ARRAY(path),filters[format],0x8000,true,0,0)) return;
-    const W *extension=extensions[format];
+    const W *extension=format_info[format].suffix;
+    if(single_file(format)) {
+        copy(path,ARRAY(path),basename_w(app.inputs[0]));
+        append(path,ARRAY(path),L"."); append(path,ARRAY(path),extension);
+    }
+    if(!pick_file(path,ARRAY(path),format_info[format].filter,0x8000,true,0,0)) return;
     size_t n=length(path), m=length(extension);
     if(n<=m || path[n-m-1]!=L'.' || !equal(path+n-m,extension)) {
         if(!append(path,ARRAY(path),L".") || !append(path,ARRAY(path),extension)) return;
@@ -948,13 +1013,13 @@ static void create_archive(void) {
     copy(app.target,ARRAY(app.target),path);
     app.workFormat=(Format)format;
     app.workLevel=levels[index_of(app.level,3,1)];
-    if(format==ZIP) GetWindowTextW(app.password,app.passwordText,ARRAY(app.passwordText));
+    if(supports_password(format)) GetWindowTextW(app.password,app.passwordText,ARRAY(app.passwordText));
     start_work(CREATE);
 }
 static void save_settings(void) {
     Preferences preferences={0};
     preferences.polish=index_of(app.lang,2,0)==0;
-    preferences.format=index_of(app.defaultFormat,3,0);
+    preferences.format=index_of(app.defaultFormat,FORMAT_COUNT,0);
     preferences.level=index_of(app.defaultLevel,3,1);
     preferences.openFolder=SendMessageW(app.openFolder,CHECK_GET,0,0)==1;
     preferences.startView=index_of(app.startView,ARRAY(start_modes),0);
@@ -970,8 +1035,7 @@ static void save_settings(void) {
     if(!*app.archive) caption(app.path,T("Brak otwartego archiwum","No archive open"));
     SendMessageW(app.format,CB_SELECT,app.prefs.format,0);
     SendMessageW(app.level,CB_SELECT,app.prefs.level,0);
-    EnableWindow(app.password,app.prefs.format==ZIP);
-    EnableWindow(app.addDir,TRUE);
+    format_controls();
 }
 static bool copy_support_details(void) {
     W details[160];
@@ -995,13 +1059,35 @@ static void open_support_link(const W *link) {
         status(T("Nie udało się otworzyć adresu wsparcia.","Could not open the support address."));
 }
 static void action(unsigned id,unsigned notification,LPARAM data) {
-    W path[PATH_CAP];
+    W path[PATH_CAP]=L"";
     if(id==CANCEL && app.busy) {
         InterlockedExchange(&app.canceled,1); EnableWindow(app.cancel,0);
         status(T("Anulowanie operacji…","Canceling…")); return;
     }
     if(app.busy) return;
     switch(id) {
+    case SPLIT_ARCHIVE: {
+        const W *ext=wcsrchr(app.archive,L'.');
+        if(!ext || (!equal(ext,L".zip") && !equal(ext,L".7z"))) {
+            status(T("Najpierw otwórz ZIP lub 7z, który chcesz podzielić.","Open the ZIP or 7z to split first.")); break;
+        }
+        if(!copy(app.target,PATH_CAP,app.archive) || !append(app.target,PATH_CAP,L".parts")) {
+            status(error_message(IO_ERROR)); break;
+        }
+        app.volumeBytes=(uint64_t)volumeMiB[index_of(app.partSize,ARRAY(volumeMiB),2)]*1024*1024;
+        start_work(SPLIT_ARCHIVE);
+        break;
+    }
+    case RECOVER_ZIP: {
+        const W filter[]=L"ZIP (*.zip)\0*.zip\0";
+        if(!pick_file(path,ARRAY(path),filter,OFN_FILEMUSTEXIST,false,L"zip",NULL)) break;
+        copy(app.repairSource,PATH_CAP,path);
+        copy(path,ARRAY(path),T("Odzyskane.zip","Recovered.zip"));
+        if(!pick_file(path,ARRAY(path),filter,OFN_PATHMUSTEXIST,true,L"zip",NULL)) break;
+        copy(app.target,PATH_CAP,path);
+        start_work(RECOVER_ZIP);
+        break;
+    }
     case OPEN: open_archive(notification==1 ? (const W *)data : 0); break;
     case EXTRACT: extract(); break;
     case CHECK:
@@ -1039,8 +1125,7 @@ static void action(unsigned id,unsigned notification,LPARAM data) {
     case CREATE: create_archive(); break;
     case FORMAT: {
         int format=index_of(app.format,ARRAY(formats),0);
-        EnableWindow(app.password,format==ZIP);
-        EnableWindow(app.addDir,format!=PQMEM);
+        format_controls();
         if(format==PQMEM) status(T("Pamięć AI bez szyfrowania. Wybierz pliki TXT lub MD w UTF-8 do 2 MiB.",
             "Unencrypted AI memory. Select UTF-8 TXT or MD files up to 2 MiB each."));
         else count_status();
@@ -1116,7 +1201,7 @@ static void action(unsigned id,unsigned notification,LPARAM data) {
 static LRESULT CALLBACK main_proc(HWND window,unsigned msg,WP w,LPARAM l) {
     switch(msg) {
     case SIZE_MSG: if(app.title) layout(); return 0;
-    case GETMINMAXINFO_MSG: ((MINMAXINFO *)l)->ptMinTrackSize=(Point){690,630}; return 0;
+    case GETMINMAXINFO_MSG: ((MINMAXINFO *)l)->ptMinTrackSize=(Point){725,630}; return 0;
     case COMMAND: action(LOW(w),HIGH(w),l); return 0;
     case WM_HELP: if(!app.busy) mode(MODE_HELP); return TRUE;
     case DONE: finish_work(); return 0;
@@ -1218,6 +1303,9 @@ static void setup_window(void) {
     app.help=BUTTON(HELP_PAGE); app.contact=BUTTON(CONTACT_PAGE); app.about=BUTTON(ABOUT_PAGE); app.settings=BUTTON(SETTINGS);
     app.readTab=BUTTON(100); app.writeTab=BUTTON(NEW_ARCHIVE);
     app.open=BUTTON(OPEN); app.extract=BUTTON(EXTRACT); app.check=BUTTON(CHECK);
+    app.recover=BUTTON(RECOVER_ZIP); app.split=BUTTON(SPLIT_ARCHIVE);
+    app.partSize=COMBO(PART_SIZE);
+    combo(app.partSize,volumeSizes,ARRAY(volumeSizes),2);
     app.path=CT("STATIC","",0x4000,0,0);
     app.entries=CT("SysListView32","",TABSTOP|1|8,CLIENTEDGE,0);
     SendMessageW(app.entries,LV_EXSTYLE,0,0x10020);
@@ -1270,6 +1358,7 @@ static void startup_arguments(int count,W **args) {
 }
 int WINAPI wWinMain(HINSTANCE module,HINSTANCE previous,PWSTR command,int show) {
     (void)module; (void)previous; (void)command; (void)show;
+    for(unsigned i=0;i<FORMAT_COUNT;i++) formats[i]=format_info[i].label;
     ui_start(); preferences_load();
     bool loaded=profiles_load(&app.profiles);
     WindowClass cls={sizeof(cls),0,main_proc,0,0,instance,LoadIconW(instance,MAKEINTRESOURCEW(1)),
@@ -1278,12 +1367,12 @@ int WINAPI wWinMain(HINSTANCE module,HINSTANCE previous,PWSTR command,int show) 
     Rect workArea={0,0,GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)};
     SystemParametersInfoW(SPI_GETWORKAREA,0,&workArea,0);
     int width=min(940,workArea.right-workArea.left), height=min(730,workArea.bottom-workArea.top);
-    app.window=CreateWindowExW(APPWINDOW|CONTROLPARENT,L"ArchiwaMain",L"Archiwa",OVERLAPPED|CLIPCHILDREN,
+    app.window=CreateWindowExW(APPWINDOW|CONTROLPARENT,L"ArchiwaMain",L"Archiwa",WS_OVERLAPPEDWINDOW|CLIPCHILDREN,
         workArea.left+(workArea.right-workArea.left-width)/2,workArea.top+(workArea.bottom-workArea.top-height)/2,
         width,height,0,0,instance,0);
     if(!app.window) return 1;
     setup_window(); translate(); profile_field_reset();
-    EnableWindow(app.password,app.prefs.format==ZIP);
+    format_controls();
     mode(start_modes[app.prefs.startView]);
     caption(app.path,T("Brak otwartego archiwum","No archive open"));
     DragAcceptFiles(app.window,1);

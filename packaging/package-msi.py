@@ -37,7 +37,8 @@ UPGRADE_CODE = "{0388D71F-F51C-4EB0-BBB8-4DE9D21F3C84}"
 COMPONENT_CODE = "{76C31D23-3142-4B8C-9A15-6F809900687C}"
 MENU_COMPONENT_CODE = "{7DD5DA99-093F-467D-8ABB-279149CF788D}"
 SHELL_COMPONENT_CODE = "{26E5F32B-7A9E-42E4-AA59-C35269B8EF07}"
-ARCHIVE_TYPES = ("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "cab", "iso")
+ARCHIVE_TYPES = ("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "cab", "iso",
+                 "lz4", "tbz", "tbz2", "txz", "tzst", "wim", "pqa", "pqmem", "001")
 
 
 def guid(value):

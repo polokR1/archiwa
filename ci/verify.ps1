@@ -24,6 +24,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Package verification failed.' }
     & python -B -X utf8 ./tests/test_engine.py *>&1 | Tee-Object -FilePath "$evidence/engine.log"
     if ($LASTEXITCODE -ne 0) { throw 'Engine or PQMEM verification failed.' }
+    & python -B -X utf8 ./tests/test_formats.py *>&1 | Tee-Object -FilePath "$evidence/formats.log"
+    if ($LASTEXITCODE -ne 0) { throw 'Archive format verification failed.' }
     & python -B -X utf8 ./tests/test_pqmodel.py *>&1 | Tee-Object -FilePath "$evidence/pqmodel.log"
     if ($LASTEXITCODE -ne 0) { throw 'PQMODEL verification failed.' }
     & python ./tests/verify-windows.py $output *>&1 | Tee-Object -FilePath "$evidence/windows-tests.log"

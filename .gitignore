@@ -12,6 +12,13 @@
 *.7z
 *.rar
 *.tar.gz
+*.tar.xz
+*.tar.bz2
+*.tar.zst
+*.tar.lz4
+*.pqa
+*.zip.parts/
+*.7z.parts/
 *.obj
 *.res
 *.log

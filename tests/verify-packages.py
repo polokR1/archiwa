@@ -44,6 +44,9 @@ def verify_setup(setup, expected):
     print("EXE INSTALLER PAYLOAD: PASS", flush=True)
 
 
+TYPES = "zip rar 7z tar gz tgz bz2 xz zst cab iso lz4 tbz tbz2 txz tzst wim pqa pqmem 001".split()
+
+
 def verify_msi(msi_path, expected, version, folder):
     msi = c.WinDLL("msi")
     handle = w.UINT
@@ -86,6 +89,9 @@ def verify_msi(msi_path, expected, version, folder):
 
         require(read("SELECT `Value` FROM `Property` WHERE `Property` = 'ProductVersion'") == version,
                 "MSI ProductVersion differs from version.txt")
+        for suffix in TYPES:
+            require(read(f"SELECT `Name` FROM `Registry` WHERE `Registry` = 'Type_{suffix}'") == "."+suffix,
+                    f"Missing MSI association for .{suffix}")
         cabinet = folder / "payload.cab"
         cabinet.write_bytes(read("SELECT `Data` FROM `_Streams` WHERE `Name` = 'app.cab'", stream=True))
         extracted = folder / "extracted"
@@ -105,7 +111,8 @@ def main():
     expected = (release / "Archiwa.exe").read_bytes()
     for name in ("Archiwa.exe", "Archiwa-Setup-x64.exe"):
         data = (release / name).read_bytes()
-        for forbidden in ("archiveint.dll", "archive.dll", "libarchive.dll", "zlib1.dll", "zstd.dll", "lzma.dll"):
+        for forbidden in ("archiveint.dll", "archive.dll", "libarchive.dll", "zlib1.dll", "zstd.dll", "lzma.dll",
+                          "lz4.dll", "bz2.dll"):
             for encoding in ("ascii", "utf-16le"):
                 require(forbidden.encode(encoding) not in data.lower(), f"{name} still references {forbidden}")
         offset = struct.unpack_from("<I", data, 0x3C)[0]
@@ -125,6 +132,8 @@ def main():
         identity = manifest.find("{http://schemas.microsoft.com/appx/manifest/foundation/windows10}Identity")
         require(identity is not None and identity.get("Version") == version + ".0", "MSIX version mismatch")
         require(identity.get("ProcessorArchitecture") == "x64", "MSIX architecture mismatch")
+        associations = {e.text for e in manifest.findall(".//{*}FileType")}
+        require(associations == {"."+suffix for suffix in TYPES}, "MSIX file associations mismatch")
     print("MSIX VERSION, ARCHITECTURE AND PAYLOAD: PASS", flush=True)
 
 

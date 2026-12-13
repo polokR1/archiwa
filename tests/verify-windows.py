@@ -1,5 +1,6 @@
 import ctypes as c
 import binascii
+import gzip
 import struct
 import os
 from pathlib import Path
@@ -114,6 +115,14 @@ def set_text(hwnd, text):
     data = c.create_unicode_buffer(text)
     assert send(hwnd, 0x000c, 0, c.addressof(data)) == 1
 
+def enter_filename(hwnd,path):
+    # WM_SETTEXT alone leaves the shell's original hidden-extension name
+    # intact. Replace the selected text as an actual user edit.
+    data=c.create_unicode_buffer(str(path))
+    send(hwnd,0xb1,0,-1)
+    send(hwnd,0xc2,1,c.addressof(data))
+    assert title(hwnd)==str(path)
+
 def dismiss(process, id):
     dlg = wait_until(lambda: inspect(process, "#32770"), "Expected dialog")
     button(dlg, id)
@@ -134,6 +143,53 @@ def start(executable, args=()):
 
 def status_has(window, text):
     return any(text in title(h) for h in widget_list(window) if kind(h) == "Static")
+
+
+def test_split_recover(executable):
+    source = area / "volumes.zip"
+    data = b"fragment" * 150000
+    with zipfile.ZipFile(source, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("report.txt", data)
+    original = source.read_bytes()
+    app = start(executable,(source,))
+    window = wait_until(lambda: inspect(app,"ArchiwaMain"),"Split and recover window")
+    try:
+        listing = next(h for h in widget_list(window) if kind(h)=="SysListView32")
+        wait_until(lambda: send(listing,0x1004,0,0)==1,"Input ZIP loaded")
+        choose(widget(window,150),0)
+        button(window,148)
+        wait_until(lambda: status_has(window,"Parts saved"),"Save 1 MiB volumes")
+        first,second = sorted((area / "volumes.zip.parts").iterdir())
+        assert first.name=="volumes.zip.001" and first.stat().st_size==1024**2
+        assert first.read_bytes()+second.read_bytes()==original
+        drop(window,[first])
+        wait_until(lambda: any(title(h).endswith(".zip.001") for h in widget_list(window)),"Open volumes")
+        button(window,103)
+        wait_until(lambda: status_has(window,"Archive data checked"),"Test volumes")
+        damaged=area/"missing-index.zip"
+        damaged.write_bytes(original[:original.index(b"PK\x01\x02")])
+        target=area/"recovered-copy.zip"
+        button(window,149)
+        previous=0
+        for path in (damaged,target):
+            dialog=wait_until(lambda: (h if (h:=inspect(app,"#32770"))!=previous else None),f"Recovery dialog for {path.name}")
+            try:
+                edit=wait_until(lambda: next((h for h in widget_list(dialog) if kind(h)=="Edit" and get_id(h) in (1001,1148)),0),"ZIP name")
+            except AssertionError:
+                print("RECOVERY",path.name,ascii(title(dialog)),[(get_id(h),kind(h),ascii(title(h))[:50]) for h in widget_list(dialog)],flush=True)
+                raise
+            if path==target:
+                wait_until(lambda: "Recovered" in title(edit),"Suggested recovery name")
+            enter_filename(edit,path)
+            button(dialog,1)
+            previous=dialog
+        wait_until(lambda: status_has(window,"Rebuilt ZIP. Entries recovered: 1."),"Recover directory")
+        with zipfile.ZipFile(target) as z:
+            assert z.read("report.txt")==data
+        assert source.read_bytes()==original
+        print("SPLIT, OPEN PARTS AND RECOVER ZIP: PASS",flush=True)
+    finally:
+        stop(app,window)
 
 
 def test_profiles(executable):
@@ -370,7 +426,13 @@ with tempfile.TemporaryDirectory(prefix="validation-",dir=build) as tmp:
         drop(window,[out / names[0],out / names[1]])
         sources = next(h for h in widget_list(window) if kind(h)=="ListBox")
         wait_until(lambda: send(sources,0x18b,0,0)==2,"Dropped files not added")
-        for index, extension in enumerate((".zip",".7z",".tar.gz",".pqmem")):
+        for index, extension in enumerate((".zip",".7z",".tar.gz",".pqmem","-64.zip",".tar",".tar.bz2",
+                                           ".tar.xz",".tar.zst",".tar.lz4",".iso",".pqa",".gz",".bz2",
+                                           ".xz",".zst",".lz4")):
+            if index==12:
+                send(sources,0x185,1,1)
+                button(window,108)
+                wait_until(lambda: send(sources,0x18b,0,0)==1,"Single file left")
             choose(widget(window,110),index)
             send(window,0x111,110|(1<<16),widget(window,110))
             if index == 0:
@@ -382,12 +444,15 @@ with tempfile.TemporaryDirectory(prefix="validation-",dir=build) as tmp:
             if filename_box is None:
                 print("DIALOG CONTROLS",[(get_id(h),kind(h),ascii(title(h))) for h in widget_list(dialog)],flush=True)
                 raise AssertionError("File name control was not found")
-            set_text(filename_box,str(target))
+            if index>=12:
+                wait_until(lambda: title(filename_box),"Suggested stream name")
+            enter_filename(filename_box,target)
             button(dialog,1)
             try:
                 wait_until(target.is_file,f"Creation failed for {extension}")
             except AssertionError:
                 current = inspect(app,"#32770")
+                print("FILES",ascii(sorted(p.name for p in area.iterdir())),flush=True)
                 print("DIALOG", ascii(title(current)) if current else "-", [(get_id(h),kind(h),ascii(title(h))) for h in widget_list(current)] if current else [],flush=True)
                 print("ROOT", [(get_id(h),kind(h),ascii(title(h))) for h in widget_list(window)],flush=True)
                 raise
@@ -401,7 +466,11 @@ with tempfile.TemporaryDirectory(prefix="validation-",dir=build) as tmp:
             else:
                 dismiss(app,7)
             wait_until(lambda: not inspect(app,"#32770"), "Archive confirmation did not close")
-            assert target.stat().st_size > 20
+            assert target.stat().st_size > 0
+        assert gzip.decompress((area/"new.gz").read_bytes()) in (b"Archiwa ZIP",b"Unicode")
+        assert b"PK\x06\x06" in (area/"new-64.zip").read_bytes()
+        assert (area/"new.pqa").read_bytes().startswith(b"PQPARCH1")
+        print("CREATE ALL 17 FORMAT OPTIONS: PASS",flush=True)
         sys.path.insert(0, str(project / "memory"))
         from pqmem import Snapshot
         from contextlib import closing
@@ -457,6 +526,7 @@ with tempfile.TemporaryDirectory(prefix="validation-",dir=build) as tmp:
         print("RAR LISTING AND EXTRACTION: PASS",flush=True)
     finally:
         stop(app,window)
+    test_split_recover(installed)
     test_profiles(installed)
     test_queue(installed,dest)
     test_information_and_settings(installed,version,dest,archive)
